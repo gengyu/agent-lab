@@ -1,0 +1,16 @@
+{
+  "name": "agent-harness-platform",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "dev": "bun run --filter '*' dev",
+    "dev:server": "bun --cwd apps/server dev",
+    "dev:web": "bun --cwd apps/web dev",
+    "build": "bun run --filter '*' build",
+    "db:generate": "bun --cwd apps/server prisma:generate",
+    "db:migrate": "bun --cwd apps/server prisma:migrate",
+    "db:studio": "bun --cwd apps/server prisma:studio"
+  },
+  "packageManager": "bun@1.3.13"
+}

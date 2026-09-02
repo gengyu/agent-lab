@@ -1,0 +1,65 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model AgentConfig {
+  id           String   @id @default(cuid())
+  name         String
+  level        String
+  modelConfig  String   // JSON
+  systemPrompt String
+  tools        String   // JSON
+  loopConfig   String   // JSON
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Session {
+  id            String   @id @default(cuid())
+  title         String
+  userInput     String
+  agentSnapshot String   // JSON snapshot
+  traces        String   // JSON TraceStep[] (flat, for backward compat)
+  history       String?  // JSON Turn[] (new: one entry per question, each with traces)
+  createdAt     DateTime @default(now())
+}
+
+model ModelRegistry {
+  id          String   @id
+  name        String
+  model       String
+  provider    String
+  baseUrl     String
+  encryptedApiKey String?
+  iv          String?
+  tag         String?
+  temperature Float    @default(0.7)
+  maxTokens   Int      @default(4096)
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model ToolRegistry {
+  id          String   @id
+  name        String   @unique
+  description String
+  parameters  String   // JSON
+  enabled     Boolean  @default(true)
+  endpoint    String?
+  mockHandler String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model AppConfig {
+  id             String @id @default("default")
+  defaultModelId String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}

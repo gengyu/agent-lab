@@ -1,0 +1,97 @@
+import { useEffect, useState } from 'react';
+import type { AgentConfig, TraceStep } from '@agent-harness/shared';
+import { DEFAULT_AGENT_CONFIG } from '@agent-harness/shared';
+import LeftPanel from './components/LeftPanel';
+import RightPanel from './components/RightPanel';
+import ModelsPage from './pages/ModelsPage';
+import ToolsPage from './pages/ToolsPage';
+import ProjectsPage from './pages/ProjectsPage';
+
+type View = 'playground' | 'models' | 'tools' | 'projects';
+
+export default function App() {
+  const [config, setConfig] = useState<AgentConfig>(DEFAULT_AGENT_CONFIG);
+  const [sessions, setSessions] = useState<any[]>([]);
+  const [activeTraces, setActiveTraces] = useState<TraceStep[]>([]);
+  const [replaySession, setReplaySession] = useState<any | null>(null);
+  const [view, setView] = useState<View>('playground');
+
+  const fetchSessions = async () => {
+    const res = await fetch('/api/sessions');
+    const data = await res.json();
+    setSessions(data);
+  };
+  useEffect(() => { fetchSessions(); }, []);
+
+  const handleNewAll = () => {
+    if (!confirm('新建工程将重置左侧所有配置（工具/模型/提示词）并清空右侧对话，确定？')) return;
+    setConfig({ ...DEFAULT_AGENT_CONFIG, id: `agent_${Date.now()}` });
+    setActiveTraces([]);
+    setReplaySession(null);
+  };
+
+  return (
+    <div className="app-shell">
+      <header className="app-header">
+        <div className="brand">
+          <div className="brand-mark">A</div>
+          <div>
+            <div className="brand-title">Agent Harness Platform</div>
+            <div className="brand-sub">对话演进 · 一问一答 · 单步重执行</div>
+          </div>
+          <span className="badge badge-live" style={{ marginLeft: 10 }}>Mock Ready</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button className={`btn btn-sm ${view === 'playground' ? 'btn-primary' : ''}`} onClick={() => setView('playground')}>演练场</button>
+          <button className={`btn btn-sm ${view === 'projects' ? 'btn-primary' : ''}`} onClick={() => setView('projects')}>Agent 工程</button>
+          <button className={`btn btn-sm ${view === 'tools' ? 'btn-primary' : ''}`} onClick={() => setView('tools')}>工具管理</button>
+          <button className={`btn btn-sm ${view === 'models' ? 'btn-primary' : ''}`} onClick={() => setView('models')}>模型管理</button>
+          <span style={{ margin: '0 8px', opacity: 0.2 }}>|</span>
+          <div className="header-actions">
+            <span className="dot" />
+            <span>4783 / 4784</span>
+          </div>
+        </div>
+      </header>
+
+      {view === 'models' ? (
+        <div style={{ flex: 1, overflow: 'auto', background: '#f8fafc' }}>
+          <ModelsPage />
+        </div>
+      ) : view === 'tools' ? (
+        <div style={{ flex: 1, overflow: 'auto', background: '#f8fafc' }}>
+          <ToolsPage />
+        </div>
+      ) : view === 'projects' ? (
+        <div style={{ flex: 1, overflow: 'auto', background: '#f8fafc' }}>
+          <ProjectsPage
+            onLoad={(p) => {
+              // 加载工程：还原左侧配置 + 右侧对话
+              if (p.agentSnapshot) setConfig({ ...p.agentSnapshot, id: p.agentSnapshot.id || `agent_${Date.now()}` });
+              setReplaySession(p);
+              setActiveTraces(p.history ? p.history.flatMap((t: any) => t.traces) : p.traces || []);
+              setView('playground');
+            }}
+          />
+        </div>
+      ) : (
+        <div className="app-main">
+          <aside className="pane-left">
+            <LeftPanel config={config} onChange={setConfig} onNav={setView} />
+          </aside>
+          <main className="pane-right">
+            <RightPanel
+              config={config}
+              traces={activeTraces}
+              setTraces={setActiveTraces}
+              replaySession={replaySession}
+              onSaved={fetchSessions}
+              onNewAll={handleNewAll}
+              onClearReplay={() => setReplaySession(null)}
+            />
+          </main>
+        </div>
+      )}
+    </div>
+  );
+}

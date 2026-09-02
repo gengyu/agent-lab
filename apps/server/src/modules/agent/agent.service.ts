@@ -1,0 +1,134 @@
+import { Injectable } from '@nestjs/common';
+import type { AgentConfig, ChatMessage, TraceStep } from '@agent-harness/shared';
+import { LlmService } from '../llm/llm.service';
+import { ToolService } from '../tool/tool.service';
+
+@Injectable()
+export class AgentService {
+  constructor(
+    private llm: LlmService,
+    private tool: ToolService,
+  ) {}
+
+  async *run(
+    agentConfig: AgentConfig,
+    userInput: string,
+    history: ChatMessage[] = [],
+  ): AsyncGenerator<{ event: string; data: any }> {
+    const messages: ChatMessage[] = [
+      { role: 'system', content: agentConfig.systemPrompt.replace('{{now}}', new Date().toISOString()) },
+      ...history,
+      { role: 'user', content: userInput },
+    ];
+
+    let stepIndex = 0;
+    let traces: TraceStep[] = [];
+    const maxSteps = agentConfig.loopConfig?.maxSteps ?? 5;
+
+    for (let step = 0; step < maxSteps; step++) {
+      stepIndex = step + 1;
+      yield { event: 'step_start', data: { index: stepIndex } };
+
+      let thought = '';
+      let toolCalls: any[] = [];
+      const t0 = Date.now();
+
+      for await (const chunk of this.llm.chatStream(agentConfig, messages)) {
+        if (chunk.delta) {
+          thought += chunk.delta;
+          yield { event: 'llm_chunk', data: { delta: chunk.delta, index: stepIndex } };
+        }
+        if (chunk.toolCalls?.length) toolCalls = chunk.toolCalls;
+        if (chunk.done) break;
+      }
+
+      const latencyMs = Date.now() - t0;
+
+      if (toolCalls.length === 0) {
+        const trace: TraceStep = {
+          id: `trace_${Date.now()}_${stepIndex}`,
+          index: stepIndex,
+          type: 'FINAL_ANSWER',
+          content: thought,
+          latencyMs,
+          timestamp: new Date().toISOString(),
+        };
+        traces.push(trace);
+        messages.push({ role: 'assistant', content: thought });
+        yield { event: 'step_end', data: trace };
+        break;
+      }
+
+      // has tool calls -> emit thought + tool calls
+      const thoughtTrace: TraceStep = {
+        id: `trace_${Date.now()}_${stepIndex}_thought`,
+        index: stepIndex,
+        type: 'THOUGHT',
+        content: thought,
+        latencyMs,
+        timestamp: new Date().toISOString(),
+      };
+      traces.push(thoughtTrace);
+      yield { event: 'step_end', data: thoughtTrace };
+
+      messages.push({ role: 'assistant', content: thought || `Calling ${toolCalls.map((t) => t.function.name).join(', ')}` });
+
+      for (const tc of toolCalls) {
+        let args: any = {};
+        try {
+          args = JSON.parse(tc.function.arguments || '{}');
+        } catch {}
+        const toolDef = agentConfig.tools.find((t) => t.name === tc.function.name);
+        yield { event: 'tool_call', data: { toolName: tc.function.name, toolArgs: args, index: stepIndex } };
+
+        const result = toolDef ? await this.tool.execute(toolDef, args) : { error: 'tool not found' };
+
+        yield { event: 'tool_result', data: { toolName: tc.function.name, result, index: stepIndex } };
+
+        const toolTrace: TraceStep = {
+          id: `trace_${Date.now()}_${stepIndex}_${tc.function.name}`,
+          index: stepIndex,
+          type: 'TOOL_CALL',
+          content: `Tool ${tc.function.name}`,
+          toolName: tc.function.name,
+          toolArgs: args,
+          toolResult: result,
+          timestamp: new Date().toISOString(),
+        };
+        traces.push(toolTrace);
+        // Also push TOOL_RESULT as separate trace for replay granularity
+        const resultTrace: TraceStep = {
+          id: `trace_${Date.now()}_${stepIndex}_${tc.function.name}_result`,
+          index: stepIndex,
+          type: 'TOOL_RESULT',
+          content: JSON.stringify(result),
+          toolName: tc.function.name,
+          toolArgs: args,
+          toolResult: result,
+          timestamp: new Date().toISOString(),
+        };
+        traces.push(resultTrace);
+        yield { event: 'step_end', data: toolTrace };
+        yield { event: 'step_end', data: resultTrace };
+
+        messages.push({
+          role: 'tool',
+          content: JSON.stringify(result),
+          tool_call_id: tc.id,
+          name: tc.function.name,
+        } as any);
+      }
+
+      // if CHAT level, break after first tool (should not happen)
+      if (agentConfig.level === 'CHAT') break;
+      if (agentConfig.level === 'TOOL_USE' && step >= 0) {
+        // TOOL_USE: one round of tool then final answer
+        // loop again to get final answer
+        continue;
+      }
+    }
+
+    // expose traces for session saving via final event
+    yield { event: 'traces', data: traces };
+  }
+}

@@ -49,7 +49,7 @@ export class AgentService {
 
       const latencyMs = Date.now() - t0;
 
-      // 若有 thinking，先落 THOUGHT（可展开）
+      // 三字段并列：thinking / content / tool_calls 均独立落库
       if (thinking) {
         const thinkingTrace: TraceStep = {
           id: `trace_${Date.now()}_${stepIndex}_thinking`,
@@ -61,22 +61,40 @@ export class AgentService {
         };
         traces.push(thinkingTrace);
         yield { event: 'step_end', data: thinkingTrace };
-        messages.push({ role: 'assistant', content: thinking } as any);
       }
-
-      if (toolCalls.length === 0) {
-        const trace: TraceStep = {
-          id: `trace_${Date.now()}_${stepIndex}`,
+      // content 即便伴随 tool_calls 也单独落 FINAL_ANSWER，便于三字段并列展示
+      const hasContent = !!thought.trim();
+      if (hasContent) {
+        const contentTrace: TraceStep = {
+          id: `trace_${Date.now()}_${stepIndex}_content`,
           index: stepIndex,
           type: 'FINAL_ANSWER',
           content: thought,
-          latencyMs,
+          latencyMs: thinking ? undefined : latencyMs,
           timestamp: new Date().toISOString(),
         };
-        traces.push(trace);
-        messages.push({ role: 'assistant', content: thought });
-        yield { event: 'step_end', data: trace };
-        break;
+        traces.push(contentTrace);
+        yield { event: 'step_end', data: contentTrace };
+      }
+
+      if (toolCalls.length === 0) {
+        if (!hasContent && !thinking) {
+          const emptyTrace: TraceStep = {
+            id: `trace_${Date.now()}_${stepIndex}`,
+            index: stepIndex,
+            type: 'FINAL_ANSWER',
+            content: '',
+            latencyMs,
+            timestamp: new Date().toISOString(),
+          };
+          traces.push(emptyTrace);
+          yield { event: 'step_end', data: emptyTrace };
+        }
+        // 保留 content 已入 history，此处不再重复 push
+        if (hasContent) messages.push({ role: 'assistant', content: thought });
+        else if (thinking) messages.push({ role: 'assistant', content: thinking } as any);
+        else messages.push({ role: 'assistant', content: '' } as any);
+        if (!toolCalls.length) break;
       }
 
       // has tool calls -> emit thought + tool calls

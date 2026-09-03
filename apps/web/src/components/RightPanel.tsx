@@ -126,25 +126,28 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
     }
   }, [liveMap, thinkingLiveMap, history]);
 
-  const runTurn = async (turnId: string, userInput: string, idx: number, opts?: { singleStep?: boolean }) => {
+  const runTurn = async (turnId: string, userInput: string, idx: number, opts?: { singleStep?: boolean; isContinue?: boolean }) => {
     const abort = new AbortController();
     abortRef.current = abort;
     pausedRef.current = false;
     setRunningId(turnId);
     setLiveMap((m) => ({ ...m, [turnId]: '' }));
     setThinkingLiveMap((m) => ({ ...m, [turnId]: '' }));
-    if (!opts?.singleStep) {
-      setHistory((prev) => {
-        const next = [...prev];
-        next[idx] = { ...next[idx], traces: [] };
-        turnsRef.current = next;
-        return next;
-      });
+    const isContinue = !!opts?.isContinue;
+    if (!opts?.singleStep || !isContinue) {
+      // 非续跑才清空当前轮轨迹，续跑则保留
+      if (!isContinue) {
+        setHistory((prev) => {
+          const next = [...prev];
+          next[idx] = { ...next[idx], traces: [] };
+          turnsRef.current = next;
+          return next;
+        });
+      }
     }
 
-    const isContinue = !!opts?.singleStep && (turnsRef.current[idx]?.traces?.length || 0) > 0;
     const historyMsgs = isContinue ? buildHistoryMessages(idx, true) : buildHistoryMessages(idx);
-    let doneTraces: TraceStep[] = opts?.singleStep ? (turnsRef.current[idx]?.traces || history[idx]?.traces || []) : [];
+    let doneTraces: TraceStep[] = isContinue ? (turnsRef.current[idx]?.traces || []) : opts?.singleStep ? (turnsRef.current[idx]?.traces || []) : [];
     try {
       const res = await fetch('/api/agent/run', {
         method: 'POST',
@@ -264,26 +267,29 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
     if (!history.length || runningId) return;
     const idx = history.length - 1;
     const turn = history[idx];
-    // 用最后一条的 traces 构造下一轮的 history（含已产生的工具结果），用空用户输入触发下一轮推理
-    const effectiveInput = defaultUserPrompt.trim() ? `${defaultUserPrompt.trim()}\n\n请继续下一步` : '请继续下一步';
-    await runTurn(turn.id, effectiveInput, idx, { singleStep: true });
+    // 手动续跑不发占位用户消息，直接沿用该轮已有 history 续下一 Loop
+    await runTurn(turn.id, turn.userInput, idx, { singleStep: true, isContinue: true });
   };
 
   const handleSave = async () => {
     if (!history.length) return alert('无对话可保存为工程');
-    const flat = history.flatMap((t) => t.traces);
     const isUpdate = !!(replaySession && replaySession.id);
     const title = isUpdate ? replaySession.title : (prompt('工程名称', history[0]?.userInput.slice(0, 20) || '未命名工程') || history[0]?.userInput.slice(0, 20) || '未命名工程');
     const snapshotWithDefault = { ...config, defaultUserPrompt };
-    const url = isUpdate ? `/api/sessions/${replaySession.id}` : '/api/sessions';
+    // 新存储优先走 Conversation，需按 Turn/Trace 结构
+    const turnsPayload = history.map((t, idx) => ({ id: t.id, idx, userInput: t.userInput, createdAt: t.createdAt, traces: t.traces }));
+    const flat = history.flatMap((t) => t.traces);
+    const isConv = !!(replaySession as any)?.turns || (replaySession as any)?._isConv;
+    const url = isUpdate ? (isConv ? `/api/conversations/${replaySession.id}` : `/api/sessions/${replaySession.id}`) : '/api/conversations';
     const method = isUpdate ? 'PUT' : 'POST';
-    const res = await fetch(url, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, userInput: history[0].userInput, agentSnapshot: snapshotWithDefault, traces: flat, history }),
-    });
+    const body: any = isUpdate && isConv
+      ? { title, defaultUserPrompt, agentSnapshot: snapshotWithDefault, turns: turnsPayload }
+      : isUpdate
+        ? { title, userInput: history[0].userInput, agentSnapshot: snapshotWithDefault, traces: flat, history }
+        : { title, defaultUserPrompt, agentSnapshot: snapshotWithDefault, turns: turnsPayload };
+    const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (res.ok) {
-      alert(isUpdate ? '已自动更新工程' : '已保存为 Agent 工程（含默认用户提示词）');
+      alert(isUpdate ? '已自动更新工程' : '已保存为 Agent 工程');
       onSaved();
     }
   };
@@ -393,12 +399,12 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                   </div>
                 )}
 
-                {/* Traces for this turn — 无思考则不展示 Thinking */}
+                {/* Traces — 三字段并列展示，有即显 */}
                 {turn.traces.length > 0 && (
                   <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {turn.traces.map((t) => {
                       if (t.type === 'THOUGHT') {
-                        if (!config.modelConfig.thinkingMode || !t.content?.trim()) return null;
+                        if (!t.content?.trim()) return null;
                         return (
                           <div key={t.id} style={{ marginTop: 2 }}>
                             <ThinkingView content={t.content} meta={`Step ${t.index} · ${new Date(t.timestamp).toLocaleTimeString()}${t.latencyMs ? ` · ${t.latencyMs}ms` : ''}`} />
@@ -415,8 +421,9 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                               <span className="step-meta">Step {t.index} · {new Date(t.timestamp).toLocaleTimeString()} {t.latencyMs ? `· ${t.latencyMs}ms` : ''}</span>
                             </div>
                             {t.type === 'TOOL_CALL' && (() => {
+                              const a: any = (t as any).toolArgs || {};
+                              const rawToolCalls = (t as any).rawToolCalls || [{ id: (t as any).tool_call_id || t.id, type: 'function', function: { name: t.toolName, arguments: JSON.stringify(a) } }];
                               const argPreview = (() => {
-                                const a = t.toolArgs || {};
                                 if (a.todos) return `writetodo([${a.todos.map((x: any) => `${x.status}:${x.content.slice(0, 18)}`).join(', ')}])`;
                                 if (a.filePath) return `${t.toolName}("${a.filePath}")`;
                                 if (a.command) return `${t.toolName}("${String(a.command).slice(0, 50)}")`;
@@ -428,6 +435,11 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                               return (
                                 <div style={{ marginTop: 6, background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: '7px 10px', fontFamily: 'JetBrains Mono', fontSize: 12 }}>
                                   <div style={{ fontWeight: 700, color: '#92400e' }}>{argPreview}</div>
+                                  <div style={{ fontSize: 10, color: '#a16207', marginTop: 2 }}>tool_calls: {rawToolCalls.length} 项</div>
+                                  <details style={{ marginTop: 6 }} open>
+                                    <summary style={{ fontSize: 11, color: '#a16207', cursor: 'pointer' }}>大模型返回的 tool_calls 原始字段</summary>
+                                    <pre className="code-block" style={{ background: 'white', color: '#78350f', border: '1px solid #fde68a', marginTop: 6 }}>{JSON.stringify(rawToolCalls, null, 2).slice(0, 3000)}</pre>
+                                  </details>
                                   <details style={{ marginTop: 6 }}>
                                     <summary style={{ fontSize: 11, color: '#a16207', cursor: 'pointer' }}>参数/返回详情</summary>
                                     <pre className="code-block" style={{ background: 'white', color: '#78350f', border: '1px solid #fde68a', marginTop: 6 }}>{JSON.stringify({ args: t.toolArgs, result: t.toolResult }, null, 2).slice(0, 3000)}</pre>
@@ -469,13 +481,21 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
           </div>
           <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>⌘+Enter 快捷发送</div>
         </div>
-        {!autoLoop && history.length > 0 && history[history.length - 1].traces.some((t) => t.type === 'TOOL_CALL') && (
-          <div style={{ display: 'flex', justifyContent: 'center', marginTop: 8 }}>
-            <button className="btn btn-primary" disabled={!!runningId} onClick={handleContinue} style={{ padding: '8px 20px' }}>
-              {runningId ? '执行中…' : '继续执行下一步 ▶'}
-            </button>
-          </div>
-        )}
+        {!autoLoop && history.length > 0 && (() => {
+          const last = history[history.length - 1];
+          const lastTrace = last.traces[last.traces.length - 1];
+          const isEnded = lastTrace?.type === 'FINAL_ANSWER' || (!last.traces.some((t) => t.type === 'TOOL_CALL') && last.traces.length > 0);
+          if (isEnded) return null;
+          const hasPendingTool = last.traces.some((t) => t.type === 'TOOL_CALL');
+          if (!hasPendingTool) return null;
+          return (
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 8 }}>
+              <button className="btn btn-primary" disabled={!!runningId} onClick={handleContinue} style={{ padding: '8px 20px' }}>
+                {runningId ? '执行中…' : '继续执行下一步 ▶'}
+              </button>
+            </div>
+          );
+        })()}
         <div style={{ flex: '0 0 30vh', minHeight: 80 }} aria-hidden />
       </div>
     </>

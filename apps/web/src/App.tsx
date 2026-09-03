@@ -24,18 +24,31 @@ export default function App() {
   };
   useEffect(() => {
     fetchSessions();
-    // 路由恢复：?project=xxx 或 #/project/xxx
     const params = new URLSearchParams(window.location.search);
     const pid = params.get('project') || window.location.hash.replace(/^#\/?project\//, '') || '';
     if (pid) {
-      fetch(`/api/sessions/${pid}`).then((r) => r.json()).then((p) => {
-        if (p && p.id) {
-          if (p.agentSnapshot) setConfig({ ...p.agentSnapshot, id: p.agentSnapshot.id || `agent_${Date.now()}` });
-          setReplaySession(p);
-          setActiveTraces(p.history ? p.history.flatMap((t: any) => t.traces) : p.traces || []);
-          setView('playground');
-        }
-      });
+      // 优先新表 Conversation，fallback 旧 Session
+      fetch(`/api/conversations/${pid}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((p) => {
+          if (p && p.id) {
+            const turns = p.turns || p.history || [];
+            if (p.agentSnapshot) setConfig({ ...p.agentSnapshot, id: p.agentSnapshot.id || `agent_${Date.now()}` });
+            setReplaySession({ ...p, history: turns });
+            setActiveTraces(turns.flatMap((t: any) => t.traces || []));
+            setView('playground');
+            return;
+          }
+          return fetch(`/api/sessions/${pid}`).then((r) => r.json());
+        })
+        .then((p) => {
+          if (p && p.id && !p.turns) {
+            if (p.agentSnapshot) setConfig({ ...p.agentSnapshot, id: p.agentSnapshot.id || `agent_${Date.now()}` });
+            setReplaySession(p);
+            setActiveTraces(p.history ? p.history.flatMap((t: any) => t.traces) : p.traces || []);
+            setView('playground');
+          }
+        });
     }
   }, []);
 

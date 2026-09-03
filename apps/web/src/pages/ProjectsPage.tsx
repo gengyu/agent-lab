@@ -8,15 +8,21 @@ export default function ProjectsPage({ onLoad }: Props) {
   const [projects, setProjects] = useState<any[]>([]);
 
   const load = async () => {
-    const res = await fetch('/api/sessions');
-    const data = await res.json();
-    setProjects(data);
+    const [r1, r2] = await Promise.all([fetch('/api/conversations').then((r) => (r.ok ? r.json() : [])).catch(() => []), fetch('/api/sessions').then((r) => (r.ok ? r.json() : [])).catch(() => [])]);
+    const convs = Array.isArray(r1) ? r1 : [];
+    const sess = Array.isArray(r2) ? r2 : [];
+    // 合并，去重（同 id 优先取 Conversation 新表）
+    const map = new Map<string, any>();
+    for (const s of sess) if (!map.has(s.id)) map.set(s.id, { ...s, turns: s.history || [], _legacy: true });
+    for (const c of convs) map.set(c.id, { ...c, history: c.turns, _isConv: true });
+    setProjects(Array.from(map.values()).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
   };
   useEffect(() => { load(); }, []);
 
-  const del = async (id: string) => {
+  const del = async (p: any) => {
     if (!confirm('删除该工程？')) return;
-    await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
+    const url = p._isConv ? `/api/conversations/${p.id}` : `/api/sessions/${p.id}`;
+    await fetch(url, { method: 'DELETE' });
     load();
   };
 
@@ -68,7 +74,7 @@ export default function ProjectsPage({ onLoad }: Props) {
                 </div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 4 }} onClick={(e) => e.stopPropagation()}>
                   <button className="btn btn-sm btn-primary" onClick={() => onLoad(p)}>加载到演练场</button>
-                  <button className="btn btn-sm" onClick={() => del(p.id)}>删除</button>
+                  <button className="btn btn-sm" onClick={() => del(p)}>删除</button>
                 </div>
               </div>
             );

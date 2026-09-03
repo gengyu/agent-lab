@@ -91,7 +91,11 @@ export class AgentService {
       traces.push(thoughtTrace);
       yield { event: 'step_end', data: thoughtTrace };
 
-      messages.push({ role: 'assistant', content: thought || `Calling ${toolCalls.map((t) => t.function.name).join(', ')}` });
+      messages.push({
+        role: 'assistant',
+        content: thought || `Calling ${toolCalls.map((t) => t.function.name).join(', ')}`,
+        tool_calls: toolCalls.map((tc: any) => ({ id: tc.id, type: 'function', function: { name: tc.function.name, arguments: tc.function.arguments } })),
+      } as any);
 
       for (const tc of toolCalls) {
         let args: any = {};
@@ -113,10 +117,11 @@ export class AgentService {
           toolName: tc.function.name,
           toolArgs: args,
           toolResult: result,
+          // @ts-ignore
+          tool_call_id: tc.id,
           timestamp: new Date().toISOString(),
-        };
+        } as any;
         traces.push(toolTrace);
-        // Also push TOOL_RESULT as separate trace for replay granularity
         const resultTrace: TraceStep = {
           id: `trace_${Date.now()}_${stepIndex}_${tc.function.name}_result`,
           index: stepIndex,
@@ -125,8 +130,10 @@ export class AgentService {
           toolName: tc.function.name,
           toolArgs: args,
           toolResult: result,
+          // @ts-ignore
+          tool_call_id: tc.id,
           timestamp: new Date().toISOString(),
-        };
+        } as any;
         traces.push(resultTrace);
         yield { event: 'step_end', data: toolTrace };
         yield { event: 'step_end', data: resultTrace };

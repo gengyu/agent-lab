@@ -25,8 +25,45 @@ model Session {
   userInput     String
   agentSnapshot String   // JSON snapshot
   traces        String   // JSON TraceStep[] (flat, for backward compat)
-  history       String?  // JSON Turn[] (new: one entry per question, each with traces)
+  history       String?  // JSON Turn[] (legacy)
   createdAt     DateTime @default(now())
+}
+
+// 新范式：会话-轮次-轨迹 三级
+model Conversation {
+  id                String   @id @default(cuid())
+  title             String
+  defaultUserPrompt String?
+  agentSnapshot     String   // JSON AgentConfig
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  turns             Turn[]
+}
+
+model Turn {
+  id             String   @id @default(cuid())
+  conversationId String
+  idx            Int
+  userInput      String
+  createdAt      DateTime @default(now())
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  traces         Trace[]
+
+  @@unique([conversationId, idx])
+}
+
+model Trace {
+  id        String   @id @default(cuid())
+  turnId    String
+  idx       Int
+  type      String   // THOUGHT | TOOL_CALL | TOOL_RESULT | FINAL_ANSWER
+  content   String?
+  toolName  String?
+  toolArgs  String?  // JSON
+  toolResult String? // JSON
+  latencyMs Int?
+  timestamp DateTime @default(now())
+  turn      Turn     @relation(fields: [turnId], references: [id], onDelete: Cascade)
 }
 
 model ModelRegistry {

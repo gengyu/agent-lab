@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AgentConfig } from '@agent-harness/shared';
 
 type Props = {
@@ -13,6 +13,8 @@ export default function LeftPanel({ config, onChange, onNav }: Props) {
   const [showPrompt, setShowPrompt] = useState(true);
   const [modelOpen, setModelOpen] = useState(false);
   const [toolOpen, setToolOpen] = useState(false);
+  const configRef = useRef(config);
+  useEffect(() => { configRef.current = config; }, [config]);
 
   const load = async () => {
     const r1 = await fetch('/api/config/models');
@@ -21,17 +23,18 @@ export default function LeftPanel({ config, onChange, onNav }: Props) {
     const r2 = await fetch('/api/config/tools');
     const d2 = await r2.json();
     setToolsRegistry(Array.isArray(d2) ? d2 : d2.tools || []);
-    // 同步默认模型（需取解密后的真实 apiKey，不能用 masked 列表的空值）
-    if (d1.models?.length && (!config.modelConfig.apiKey || config.modelConfig.model === 'gpt-4o-mini')) {
+    // 仅在初始空配置时同步默认模型，避免覆盖已加载的工程快照
+    const cur = configRef.current;
+    if (d1.models?.length && (!cur.modelConfig.apiKey || cur.modelConfig.model === 'gpt-4o-mini')) {
       const defId = d1.defaultModelId || d1.models[0]?.id;
       try {
         const rr = await fetch('/api/config/raw');
         const raw = await rr.json();
         const full = raw.models?.find((m: any) => m.id === defId) || raw.models?.[0];
         const def = d1.models.find((m: any) => m.id === defId) || d1.models[0];
-        if (full && def && config.modelConfig.model !== def.model) {
+        if (full && def && cur.modelConfig.model !== def.model) {
           onChange({
-            ...config,
+            ...cur,
             modelConfig: {
               provider: full.provider || def.provider,
               baseUrl: full.baseUrl || def.baseUrl,
@@ -97,6 +100,8 @@ export default function LeftPanel({ config, onChange, onNav }: Props) {
 
   const currentModel = models.find((m) => m.model === config.modelConfig.model) || models.find((m) => m.id === config.modelConfig.model);
   const selectedToolNames = new Set(config.tools.filter((t) => t.enabled).map((t) => t.name));
+  // 调试：回显是否正常
+  // console.log('LeftPanel config.tools', config.tools.map((t:any)=>t.name), 'selected', Array.from(selectedToolNames), 'registry', toolsRegistry.map((t:any)=>t.name));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>

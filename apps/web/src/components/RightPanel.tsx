@@ -55,10 +55,15 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
   const [history, setHistory] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
   const [defaultUserPrompt, setDefaultUserPrompt] = useState('');
+  const [autoLoop, setAutoLoop] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [liveMap, setLiveMap] = useState<Record<string, string>>({});
+  const [thinkingLiveMap, setThinkingLiveMap] = useState<Record<string, string>>({});
   const [draftMap, setDraftMap] = useState<Record<string, string>>({});
   const turnsRef = useRef<Turn[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
+  const pausedRef = useRef(false);
 
   // when replaySession changes, load its history or flat traces
   useEffect(() => {
@@ -85,40 +90,67 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
     setTraces(flat);
   }, [replaySession]);
 
-  const buildHistoryMessages = (upToIdx: number) => {
+  const buildHistoryMessages = (upToIdx: number, includeCurrent = false) => {
     const msgs: any[] = [];
-    for (let i = 0; i < upToIdx; i++) {
-      const t = history[i];
+    const upto = includeCurrent ? upToIdx + 1 : upToIdx;
+    for (let i = 0; i < upto; i++) {
+      const t = turnsRef.current[i] || history[i];
+      if (!t) continue;
       msgs.push({ role: 'user', content: t.userInput });
-      const final = t.traces.find((x) => x.type === 'FINAL_ANSWER')?.content;
       const thought = t.traces.find((x) => x.type === 'THOUGHT')?.content;
-      if (final || thought) msgs.push({ role: 'assistant', content: final || thought || '' });
-      // include tool results as context
-      t.traces.filter((x) => x.type === 'TOOL_RESULT').forEach((tr) => {
-        msgs.push({ role: 'tool', content: JSON.stringify(tr.toolResult), name: tr.toolName });
+      const final = t.traces.find((x) => x.type === 'FINAL_ANSWER')?.content;
+      const toolCalls = t.traces.filter((x) => x.type === 'TOOL_CALL');
+      if (thought || final || toolCalls.length) {
+        const assistant: any = { role: 'assistant', content: final || thought || '' };
+        if (toolCalls.length) {
+          assistant.tool_calls = toolCalls.map((tc: any) => ({
+            id: tc.tool_call_id || tc.id || `call_${Math.random().toString(36).slice(2, 8)}`,
+            type: 'function',
+            function: { name: tc.toolName, arguments: JSON.stringify(tc.toolArgs || {}) },
+          }));
+          if (!assistant.content) assistant.content = `Calling ${toolCalls.map((c: any) => c.toolName).join(', ')}`;
+        }
+        msgs.push(assistant);
+      }
+      t.traces.filter((x) => x.type === 'TOOL_RESULT').forEach((tr: any) => {
+        msgs.push({ role: 'tool', content: JSON.stringify(tr.toolResult), tool_call_id: tr.tool_call_id || tr.id, name: tr.toolName });
       });
     }
     return msgs;
   };
 
-  const runTurn = async (turnId: string, userInput: string, idx: number) => {
+  // 自动滚动到底部
+  useEffect(() => {
+    if (timelineRef.current) {
+      timelineRef.current.scrollTop = timelineRef.current.scrollHeight;
+    }
+  }, [liveMap, thinkingLiveMap, history]);
+
+  const runTurn = async (turnId: string, userInput: string, idx: number, opts?: { singleStep?: boolean }) => {
+    const abort = new AbortController();
+    abortRef.current = abort;
+    pausedRef.current = false;
     setRunningId(turnId);
     setLiveMap((m) => ({ ...m, [turnId]: '' }));
-    // clear traces for this turn
-    setHistory((prev) => {
-      const next = [...prev];
-      next[idx] = { ...next[idx], traces: [] };
-      turnsRef.current = next;
-      return next;
-    });
+    setThinkingLiveMap((m) => ({ ...m, [turnId]: '' }));
+    if (!opts?.singleStep) {
+      setHistory((prev) => {
+        const next = [...prev];
+        next[idx] = { ...next[idx], traces: [] };
+        turnsRef.current = next;
+        return next;
+      });
+    }
 
-    const historyMsgs = buildHistoryMessages(idx);
-    let doneTraces: TraceStep[] = [];
+    const isContinue = !!opts?.singleStep && (turnsRef.current[idx]?.traces?.length || 0) > 0;
+    const historyMsgs = isContinue ? buildHistoryMessages(idx, true) : buildHistoryMessages(idx);
+    let doneTraces: TraceStep[] = opts?.singleStep ? (turnsRef.current[idx]?.traces || history[idx]?.traces || []) : [];
     try {
       const res = await fetch('/api/agent/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agentConfig: config, userInput, history: historyMsgs }),
+        body: JSON.stringify({ agentConfig: { ...config, loopConfig: { ...config.loopConfig, maxSteps: opts?.singleStep ? 1 : config.loopConfig.maxSteps } }, userInput, history: historyMsgs }),
+        signal: abort.signal,
       });
       if (!res.body) throw new Error('no body');
       const reader = res.body.getReader();
@@ -141,13 +173,22 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
           if (!event || !dataStr) continue;
           const data = JSON.parse(dataStr);
           if (event === 'thinking_chunk') {
-            setLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + data.delta }));
+            setThinkingLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + data.delta }));
           } else if (event === 'llm_chunk') {
             setLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + data.delta }));
           } else if (event === 'tool_call') {
-            setLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + `\n[调用 ${data.toolName} ${JSON.stringify(data.toolArgs)}]` }));
+            const argStr = (() => {
+              const a = data.toolArgs;
+              if (a.todos) return `(${a.todos.length} todos)`;
+              const keys = Object.keys(a || {});
+              if (keys.length === 1) return `(${JSON.stringify(a[keys[0]]).slice(0, 60)})`;
+              return `(${JSON.stringify(a).slice(0, 80)})`;
+            })();
+            setLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + `\n${data.toolName}${argStr}` }));
           } else if (event === 'tool_result') {
-            setLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + `\n[结果 ${JSON.stringify(data.result).slice(0, 120)}]` }));
+            const r = data.result;
+            const summary = r.todos ? `→ ${r.todos.length} todos` : r.content ? `→ ${String(r.content).slice(0, 60)}` : `→ ${JSON.stringify(r).slice(0, 80)}`;
+            setLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + ` ${summary}` }));
           } else if (event === 'step_end') {
             doneTraces = [...doneTraces, data];
             setHistory((prev) => {
@@ -172,10 +213,20 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
         }
       }
     } catch (e: any) {
-      alert(e.message);
+      if ((e as any)?.name === 'AbortError' || String(e.message).includes('aborted')) {
+        // 暂停不弹 alert，仅保留已产出
+      } else {
+        alert(e.message);
+      }
     } finally {
       setRunningId(null);
+      abortRef.current = null;
       setLiveMap((m) => {
+        const n = { ...m };
+        delete n[turnId];
+        return n;
+      });
+      setThinkingLiveMap((m) => {
         const n = { ...m };
         delete n[turnId];
         return n;
@@ -192,7 +243,7 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
     turnsRef.current = nextHistory;
     setInput('');
     if (replaySession) onClearReplay();
-    await runTurn(turn.id, effectiveInput, nextHistory.length - 1);
+    await runTurn(turn.id, effectiveInput, nextHistory.length - 1, { singleStep: !autoLoop });
   };
 
   const handleReExecute = async (idx: number) => {
@@ -206,7 +257,16 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
     setHistory(truncated);
     turnsRef.current = truncated;
     setTraces(truncated.flatMap((t) => t.traces));
-    await runTurn(turn.id, effectiveInput, idx);
+    await runTurn(turn.id, effectiveInput, idx, { singleStep: !autoLoop });
+  };
+
+  const handleContinue = async () => {
+    if (!history.length || runningId) return;
+    const idx = history.length - 1;
+    const turn = history[idx];
+    // 用最后一条的 traces 构造下一轮的 history（含已产生的工具结果），用空用户输入触发下一轮推理
+    const effectiveInput = defaultUserPrompt.trim() ? `${defaultUserPrompt.trim()}\n\n请继续下一步` : '请继续下一步';
+    await runTurn(turn.id, effectiveInput, idx, { singleStep: true });
   };
 
   const handleSave = async () => {
@@ -228,12 +288,20 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
     }
   };
 
+  const handlePause = () => {
+    pausedRef.current = true;
+    abortRef.current?.abort();
+    setRunningId(null);
+  };
+
   const handleNew = () => {
+    abortRef.current?.abort();
     onNewAll();
     setHistory([]);
     turnsRef.current = [];
     setTraces([]);
     setLiveMap({});
+    setThinkingLiveMap({});
     setDraftMap({});
   };
 
@@ -246,6 +314,16 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
           <div className="right-title">对话演练 {runningId && <span className="badge badge-live">RUNNING</span>}</div>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 600, color: autoLoop ? '#7c3aed' : '#64748b', cursor: 'pointer' }}>
+            <input type="checkbox" checked={autoLoop} onChange={(e) => setAutoLoop(e.target.checked)} style={{ accentColor: '#7c3aed' }} />
+            自动 Loop
+          </label>
+          {runningId && (
+            <button className="btn btn-sm" onClick={handlePause} style={{ background: '#fef2f2', borderColor: '#fecaca', color: '#dc2626' }}>
+              暂停
+            </button>
+          )}
+          <span style={{ width: 1, height: 16, background: '#e2e8f0' }} />
           <button className="btn btn-sm" onClick={handleNew} title="重置左侧所有配置与右侧对话">新建工程</button>
           <button className="btn btn-sm btn-primary" disabled={!history.length} onClick={handleSave} style={{ opacity: history.length ? 1 : 0.5 }}>保存为工程</button>
           {replaySession && <button className="btn btn-sm btn-ghost" onClick={onClearReplay}>退出</button>}
@@ -271,7 +349,7 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
         </div>
       )}
 
-      <div className="timeline-wrap" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div ref={timelineRef} className="timeline-wrap" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {history.length === 0 && !runningId ? (
           <div className="empty-state">
             <div className="empty-icon">✧</div>
@@ -299,19 +377,28 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                   placeholder="编辑问题后点右侧执行，将从该步重调大模型"
                 />
 
-                {/* Live for this turn — 限高避免抖动 */}
+                {/* Live for this turn — 思考与正文分开展示，限高 88 自动滚动 */}
                 {isRunning && (
-                  <div className="live-card" style={{ marginTop: 10, marginBottom: 0 }}>
-                    <div className="live-head"><span className="live-dot" /> 正在执行 · {config.modelConfig.model}</div>
-                    <pre className="live-text" style={{ maxHeight: 88, overflow: 'auto' }}>{live || '等待输出...'}</pre>
+                  <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {(thinkingLiveMap[turn.id] || config.modelConfig.thinkingMode) && (
+                      <div className="live-card" style={{ marginBottom: 0, borderColor: '#e9d5ff' }}>
+                        <div className="live-head" style={{ color: '#7c3aed' }}><span className="live-dot" style={{ background: '#7c3aed' }} /> 思考中 · {thinkingLiveMap[turn.id] ? `${thinkingLiveMap[turn.id].length}字` : '等待思考...'}</div>
+                        <pre className="live-text" style={{ maxHeight: 88, overflow: 'auto', background: '#faf5ff' }}>{thinkingLiveMap[turn.id] || (config.modelConfig.thinkingMode ? '正在思考...' : '思考已关闭')}</pre>
+                      </div>
+                    )}
+                    <div className="live-card" style={{ marginBottom: 0 }}>
+                      <div className="live-head"><span className="live-dot" /> 正在执行 · {config.modelConfig.model}</div>
+                      <pre className="live-text" style={{ maxHeight: 88, overflow: 'auto' }}>{live || '等待输出...'}</pre>
+                    </div>
                   </div>
                 )}
 
-                {/* Traces for this turn */}
+                {/* Traces for this turn — 无思考则不展示 Thinking */}
                 {turn.traces.length > 0 && (
                   <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {turn.traces.map((t) => {
                       if (t.type === 'THOUGHT') {
+                        if (!config.modelConfig.thinkingMode || !t.content?.trim()) return null;
                         return (
                           <div key={t.id} style={{ marginTop: 2 }}>
                             <ThinkingView content={t.content} meta={`Step ${t.index} · ${new Date(t.timestamp).toLocaleTimeString()}${t.latencyMs ? ` · ${t.latencyMs}ms` : ''}`} />
@@ -327,14 +414,27 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                               <span className={`step-badge ${b.cls}`}>● {b.label}</span>
                               <span className="step-meta">Step {t.index} · {new Date(t.timestamp).toLocaleTimeString()} {t.latencyMs ? `· ${t.latencyMs}ms` : ''}</span>
                             </div>
-                            {t.type === 'TOOL_CALL' && (
-                              <div style={{ marginTop: 6 }}>
-                                <div style={{ fontSize: 11, fontWeight: 700 }}><span style={{ background: '#0f172a', color: '#fff', padding: '2px 6px', borderRadius: 6, fontFamily: 'JetBrains Mono', fontSize: 11 }}>{t.toolName}</span> 参数</div>
-                                <pre className="code-block" style={{ background: '#fff', color: '#0f172a', border: '1px solid #e2e8f0' }}>{JSON.stringify(t.toolArgs, null, 2)}</pre>
-                                <div style={{ fontSize: 11, fontWeight: 600, color: '#475569', marginTop: 6 }}>返回</div>
-                                <pre className="code-block">{JSON.stringify(t.toolResult, null, 2)?.slice(0, 2000)}</pre>
-                              </div>
-                            )}
+                            {t.type === 'TOOL_CALL' && (() => {
+                              const argPreview = (() => {
+                                const a = t.toolArgs || {};
+                                if (a.todos) return `writetodo([${a.todos.map((x: any) => `${x.status}:${x.content.slice(0, 18)}`).join(', ')}])`;
+                                if (a.filePath) return `${t.toolName}("${a.filePath}")`;
+                                if (a.command) return `${t.toolName}("${String(a.command).slice(0, 50)}")`;
+                                if (a.url) return `${t.toolName}("${a.url}")`;
+                                const keys = Object.keys(a);
+                                if (keys.length === 1) return `${t.toolName}(${JSON.stringify(a[keys[0]]).slice(0, 80)})`;
+                                return `${t.toolName}(${JSON.stringify(a).slice(0, 100)})`;
+                              })();
+                              return (
+                                <div style={{ marginTop: 6, background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: '7px 10px', fontFamily: 'JetBrains Mono', fontSize: 12 }}>
+                                  <div style={{ fontWeight: 700, color: '#92400e' }}>{argPreview}</div>
+                                  <details style={{ marginTop: 6 }}>
+                                    <summary style={{ fontSize: 11, color: '#a16207', cursor: 'pointer' }}>参数/返回详情</summary>
+                                    <pre className="code-block" style={{ background: 'white', color: '#78350f', border: '1px solid #fde68a', marginTop: 6 }}>{JSON.stringify({ args: t.toolArgs, result: t.toolResult }, null, 2).slice(0, 3000)}</pre>
+                                  </details>
+                                </div>
+                              );
+                            })()}
                             {t.type === 'TOOL_RESULT' && <pre className="code-block">{JSON.stringify(t.toolResult, null, 2)}</pre>}
                             {t.type === 'FINAL_ANSWER' && <pre style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.6, background: '#f0fdf4', border: '1px solid #a7f3d0', padding: 8, borderRadius: 8, whiteSpace: 'pre-wrap' }}>{t.content}</pre>}
                           </div>
@@ -369,7 +469,14 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
           </div>
           <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>⌘+Enter 快捷发送</div>
         </div>
-        <div style={{ height: 80 }} aria-hidden />
+        {!autoLoop && history.length > 0 && history[history.length - 1].traces.some((t) => t.type === 'TOOL_CALL') && (
+          <div style={{ display: 'flex', justifyContent: 'center', marginTop: 8 }}>
+            <button className="btn btn-primary" disabled={!!runningId} onClick={handleContinue} style={{ padding: '8px 20px' }}>
+              {runningId ? '执行中…' : '继续执行下一步 ▶'}
+            </button>
+          </div>
+        )}
+        <div style={{ flex: '0 0 30vh', minHeight: 80 }} aria-hidden />
       </div>
     </>
   );

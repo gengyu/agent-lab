@@ -11,6 +11,7 @@ export type StoredModel = {
   apiKey: string;
   temperature: number;
   maxTokens: number;
+  thinkingMode: boolean;
 };
 
 export type StoredTool = {
@@ -129,6 +130,7 @@ export class ConfigService implements OnModuleInit {
       apiKey,
       temperature: m.temperature,
       maxTokens: m.maxTokens,
+      thinkingMode: !!(m as any).thinkingMode,
     };
   }
 
@@ -145,6 +147,7 @@ export class ConfigService implements OnModuleInit {
         baseUrl: dec.baseUrl,
         temperature: dec.temperature,
         maxTokens: dec.maxTokens,
+        thinkingMode: dec.thinkingMode,
         apiKeyMasked: dec.apiKey ? `${dec.apiKey.slice(0, 7)}****${dec.apiKey.slice(-4)}` : '',
       };
     });
@@ -188,6 +191,7 @@ export class ConfigService implements OnModuleInit {
         tag = enc.tag;
       }
     }
+    const thinkingMode = (model as any).thinkingMode ?? (existing as any)?.thinkingMode ?? false;
     await this.prisma.modelRegistry.upsert({
       where: { id },
       update: {
@@ -200,6 +204,7 @@ export class ConfigService implements OnModuleInit {
         tag,
         temperature: (model as any).temperature ?? 0.7,
         maxTokens: (model as any).maxTokens ?? 4096,
+        thinkingMode,
       },
       create: {
         id,
@@ -212,6 +217,7 @@ export class ConfigService implements OnModuleInit {
         tag,
         temperature: (model as any).temperature ?? 0.7,
         maxTokens: (model as any).maxTokens ?? 4096,
+        thinkingMode,
         isDefault: false,
       },
     });

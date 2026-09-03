@@ -7,6 +7,7 @@ export type ModelConfig = {
   apiKey?: string;
   temperature: number;
   maxTokens: number;
+  thinkingMode?: boolean; // true=深度思考（慢但更全），false=极速
 };
 
 export type ToolDefinition = {
@@ -84,6 +85,7 @@ export const DEFAULT_AGENT_CONFIG: AgentConfig = {
     model: 'gpt-4o-mini',
     temperature: 0.7,
     maxTokens: 1024,
+    thinkingMode: false,
   },
   systemPrompt: '',
   tools: [],

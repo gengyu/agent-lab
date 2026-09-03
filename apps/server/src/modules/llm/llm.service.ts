@@ -3,7 +3,7 @@ import type { AgentConfig, ChatMessage } from '@agent-harness/shared';
 import OpenAI from 'openai';
 import type { ChatCompletionChunk, ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 
-export type LlmChunk = { delta: string; done: boolean; toolCalls?: any[] };
+export type LlmChunk = { delta: string; done: boolean; toolCalls?: any[]; thinking?: string };
 
 function stripGoPrefix(model: string): string {
   return model.startsWith('opencode-go/') ? model.slice('opencode-go/'.length) : model;
@@ -28,9 +28,10 @@ export class LlmService {
     const client = this.getClient(modelConfig);
     const model = stripGoPrefix(modelConfig.model);
     const useResponses = this.isResponsesModel(model);
+    const thinking = !!(modelConfig as any).thinkingMode;
 
     if (useResponses) {
-      yield* this.responsesStream(client, model, messages, tools);
+      yield* this.responsesStream(client, model, messages, tools, thinking);
       return;
     }
 
@@ -44,11 +45,18 @@ export class LlmService {
       messages: messages as unknown as ChatCompletionMessageParam[],
       stream: true,
       ...(chatTools?.length ? { tools: chatTools } : {}),
+      // 思考关时显式 low，避免模型默认 high 导致 23s
+      ...(thinking ? { reasoning: { effort: 'high' } as any } : { reasoning: { effort: 'low' } as any }),
     } as any);
 
     let toolCallsAcc: Record<number, any> = {};
     for await (const chunk of stream as AsyncIterable<ChatCompletionChunk>) {
       const delta: any = (chunk as any).choices?.[0]?.delta;
+      const reasoningDelta = delta?.reasoning_content ?? delta?.reasoning ?? (chunk as any).choices?.[0]?.message?.reasoning_content;
+      if (reasoningDelta) {
+        yield { delta: '', done: false, thinking: reasoningDelta };
+        continue;
+      }
       if (delta?.content) yield { delta: delta.content, done: false };
       if (delta?.tool_calls) {
         for (const tc of delta.tool_calls) {
@@ -97,22 +105,24 @@ export class LlmService {
     return tools.filter((t: any) => t.enabled !== false).map((t: any) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false }));
   }
 
-  private async *responsesStream(client: OpenAI, model: string, messages: ChatMessage[], tools: any[]): AsyncGenerator<LlmChunk> {
+  private async *responsesStream(client: OpenAI, model: string, messages: ChatMessage[], tools: any[], thinking?: boolean): AsyncGenerator<LlmChunk> {
     const input = this.toResponsesInput(messages);
     const resTools = this.toResponsesTools(tools);
-    // 优先走流式 responses，避免 23s 才首字
+    const reasoningParam = thinking ? { reasoning: { effort: 'high', summary: 'auto' } } : { reasoning: { effort: 'low', summary: 'auto' } };
     try {
-      const stream: any = await (client as any).responses.create({ model, input, tools: resTools, stream: true });
+      const stream: any = await (client as any).responses.create({ model, input, tools: resTools, stream: true, ...reasoningParam } as any);
       let textBuf = '';
       const toolCalls: { id: string; name: string; args: string }[] = [];
       for await (const event of stream) {
         const type = (event as any).type;
-        if (type === 'response.output_text.delta' && (event as any).delta) {
+        if ((type === 'response.reasoning.delta' || type === 'response.reasoning_summary.delta') && (event as any).delta) {
+          const d = (event as any).delta as string;
+          yield { delta: '', done: false, thinking: d };
+        } else if (type === 'response.output_text.delta' && (event as any).delta) {
           const d = (event as any).delta as string;
           textBuf += d;
           yield { delta: d, done: false };
         } else if (type === 'response.function_call.delta' || type === 'response.output_item.delta') {
-          // 兼容不同事件形态，最终在 completed 时统一收敛
         } else if (type === 'response.completed' || type === 'response.output_text.done') {
           const out = (event as any).response?.output || (event as any).output;
           if (out) {
@@ -123,10 +133,8 @@ export class LlmService {
         }
       }
       if (toolCalls.length) yield { delta: '', done: false, toolCalls: toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.args } })) };
-      // 兜底：若流式未吐 tool_calls 但 completed 包含
       if (!textBuf && toolCalls.length === 0) {
-        // fallback to non-stream single shot
-        const resp: any = await (client as any).responses.create({ model, input, tools: resTools, stream: false });
+        const resp: any = await (client as any).responses.create({ model, input, tools: resTools, stream: false, ...reasoningParam } as any);
         const out: any[] = resp.output || [];
         for (const item of out) {
           if (item.type === 'message' && item.content) for (const c of item.content) if (c.type === 'output_text' && c.text) textBuf += c.text;
@@ -138,15 +146,25 @@ export class LlmService {
       yield { delta: '', done: true };
       return;
     } catch (e) {
-      // 回退到非流式（兼容旧版）
-      const response: any = await (client as any).responses.create({ model, input, tools: resTools, stream: false });
-      const output: any[] = response.output || [];
-      const textParts: string[] = [];
-      const toolCalls: { id: string; name: string; args: string }[] = [];
-      for (const item of output) {
-        if (item.type === 'message' && item.content) for (const c of item.content) if (c.type === 'output_text' && c.text) textParts.push(c.text);
-        else if (item.type === 'function_call') toolCalls.push({ id: item.call_id ?? item.id ?? `call_${toolCalls.length}`, name: item.name ?? '', args: item.arguments ?? '{}' });
+      const response: any = await (client as any).responses.create({ model, input, tools: resTools, stream: false, ...reasoningParam } as any);
+    const output: any[] = response.output || [];
+    const textParts: string[] = [];
+    const toolCalls: { id: string; name: string; args: string }[] = [];
+    const reasoningParts: string[] = [];
+    for (const item of output) {
+      if (item.type === 'message' && item.content) for (const c of item.content) if (c.type === 'output_text' && c.text) textParts.push(c.text);
+      else if (item.type === 'function_call') toolCalls.push({ id: item.call_id ?? item.id ?? `call_${toolCalls.length}`, name: item.name ?? '', args: item.arguments ?? '{}' });
+      else if (item.type === 'reasoning') {
+        const rc: any = item;
+        if (rc.summary) reasoningParts.push(typeof rc.summary === 'string' ? rc.summary : JSON.stringify(rc.summary));
+        else if (rc.content) reasoningParts.push(typeof rc.content === 'string' ? rc.content : JSON.stringify(rc.content));
+        else if (rc.encrypted_content) reasoningParts.push('[思考已加密]');
       }
+    }
+    if (reasoningParts.length) {
+      const r = reasoningParts.join('\n');
+      for (const ch of r) { yield { delta: '', done: false, thinking: ch }; await new Promise((s) => setTimeout(s, 2)); }
+    }
       const text = textParts.join('');
       if (text) for (const ch of text) { yield { delta: ch, done: false }; await new Promise((r) => setTimeout(r, 8)); }
       if (toolCalls.length) yield { delta: '', done: false, toolCalls: toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.args } })) };

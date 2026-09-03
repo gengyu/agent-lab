@@ -30,10 +30,15 @@ export class AgentService {
       yield { event: 'step_start', data: { index: stepIndex } };
 
       let thought = '';
+      let thinking = '';
       let toolCalls: any[] = [];
       const t0 = Date.now();
 
       for await (const chunk of this.llm.chatStream(agentConfig, messages)) {
+        if ((chunk as any).thinking) {
+          thinking += (chunk as any).thinking;
+          yield { event: 'thinking_chunk', data: { delta: (chunk as any).thinking, index: stepIndex } };
+        }
         if (chunk.delta) {
           thought += chunk.delta;
           yield { event: 'llm_chunk', data: { delta: chunk.delta, index: stepIndex } };
@@ -43,6 +48,21 @@ export class AgentService {
       }
 
       const latencyMs = Date.now() - t0;
+
+      // 若有 thinking，先落 THOUGHT（可展开）
+      if (thinking) {
+        const thinkingTrace: TraceStep = {
+          id: `trace_${Date.now()}_${stepIndex}_thinking`,
+          index: stepIndex,
+          type: 'THOUGHT',
+          content: thinking,
+          latencyMs,
+          timestamp: new Date().toISOString(),
+        };
+        traces.push(thinkingTrace);
+        yield { event: 'step_end', data: thinkingTrace };
+        messages.push({ role: 'assistant', content: thinking } as any);
+      }
 
       if (toolCalls.length === 0) {
         const trace: TraceStep = {

@@ -33,6 +33,24 @@ function accentFor(type: string) {
   return '#e2e8f0';
 }
 
+function ThinkingView({ content, meta }: { content: string; meta?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{ border: '1px solid #e9d5ff', borderRadius: 8, overflow: 'hidden', background: '#faf5ff' }}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', background: 'transparent', border: 'none', cursor: 'pointer', fontSize: 11, fontWeight: 700, color: '#7c3aed' }}
+      >
+        <span>● Thinking {open ? '▴' : '▾'} <span style={{ fontWeight: 400, color: '#a78bfa' }}>{open ? '收起' : '展开'}</span> {meta && <span style={{ fontWeight: 400, color: '#c4b5fd', marginLeft: 6 }}>{meta}</span>}</span>
+        <span style={{ fontSize: 10, color: '#a78bfa' }}>{content.length}字</span>
+      </button>
+      <div style={{ maxHeight: open ? 320 : 88, overflow: 'auto', background: 'white', borderTop: '1px solid #e9d5ff', padding: '8px 10px' }}>
+        <pre style={{ margin: 0, fontSize: 12, lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{content}</pre>
+      </div>
+    </div>
+  );
+}
+
 export default function RightPanel({ config, setTraces, replaySession, onSaved, onNewAll, onClearReplay }: Props) {
   const [history, setHistory] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
@@ -122,7 +140,9 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
           }
           if (!event || !dataStr) continue;
           const data = JSON.parse(dataStr);
-          if (event === 'llm_chunk') {
+          if (event === 'thinking_chunk') {
+            setLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + data.delta }));
+          } else if (event === 'llm_chunk') {
             setLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + data.delta }));
           } else if (event === 'tool_call') {
             setLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + `\n[调用 ${data.toolName} ${JSON.stringify(data.toolArgs)}]` }));
@@ -192,15 +212,18 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
   const handleSave = async () => {
     if (!history.length) return alert('无对话可保存为工程');
     const flat = history.flatMap((t) => t.traces);
-    const title = prompt('工程名称', history[0]?.userInput.slice(0, 20) || '未命名工程') || history[0]?.userInput.slice(0, 20) || '未命名工程';
+    const isUpdate = !!(replaySession && replaySession.id);
+    const title = isUpdate ? replaySession.title : (prompt('工程名称', history[0]?.userInput.slice(0, 20) || '未命名工程') || history[0]?.userInput.slice(0, 20) || '未命名工程');
     const snapshotWithDefault = { ...config, defaultUserPrompt };
-    const res = await fetch('/api/sessions', {
-      method: 'POST',
+    const url = isUpdate ? `/api/sessions/${replaySession.id}` : '/api/sessions';
+    const method = isUpdate ? 'PUT' : 'POST';
+    const res = await fetch(url, {
+      method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title, userInput: history[0].userInput, agentSnapshot: snapshotWithDefault, traces: flat, history }),
     });
     if (res.ok) {
-      alert('已保存为 Agent 工程（含默认用户提示词）');
+      alert(isUpdate ? '已自动更新工程' : '已保存为 Agent 工程（含默认用户提示词）');
       onSaved();
     }
   };
@@ -276,11 +299,11 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                   placeholder="编辑问题后点右侧执行，将从该步重调大模型"
                 />
 
-                {/* Live for this turn */}
+                {/* Live for this turn — 限高避免抖动 */}
                 {isRunning && (
                   <div className="live-card" style={{ marginTop: 10, marginBottom: 0 }}>
                     <div className="live-head"><span className="live-dot" /> 正在执行 · {config.modelConfig.model}</div>
-                    <pre className="live-text">{live || '等待输出...'}</pre>
+                    <pre className="live-text" style={{ maxHeight: 88, overflow: 'auto' }}>{live || '等待输出...'}</pre>
                   </div>
                 )}
 
@@ -288,6 +311,13 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                 {turn.traces.length > 0 && (
                   <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {turn.traces.map((t) => {
+                      if (t.type === 'THOUGHT') {
+                        return (
+                          <div key={t.id} style={{ marginTop: 2 }}>
+                            <ThinkingView content={t.content} meta={`Step ${t.index} · ${new Date(t.timestamp).toLocaleTimeString()}${t.latencyMs ? ` · ${t.latencyMs}ms` : ''}`} />
+                          </div>
+                        );
+                      }
                       const b = badgeFor(t.type);
                       return (
                         <div key={t.id} className="step" style={{ boxShadow: 'none' }}>
@@ -297,7 +327,6 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                               <span className={`step-badge ${b.cls}`}>● {b.label}</span>
                               <span className="step-meta">Step {t.index} · {new Date(t.timestamp).toLocaleTimeString()} {t.latencyMs ? `· ${t.latencyMs}ms` : ''}</span>
                             </div>
-                            {t.type === 'THOUGHT' && <pre style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>{t.content}</pre>}
                             {t.type === 'TOOL_CALL' && (
                               <div style={{ marginTop: 6 }}>
                                 <div style={{ fontSize: 11, fontWeight: 700 }}><span style={{ background: '#0f172a', color: '#fff', padding: '2px 6px', borderRadius: 6, fontFamily: 'JetBrains Mono', fontSize: 11 }}>{t.toolName}</span> 参数</div>
@@ -340,6 +369,7 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
           </div>
           <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>⌘+Enter 快捷发送</div>
         </div>
+        <div style={{ height: 80 }} aria-hidden />
       </div>
     </>
   );

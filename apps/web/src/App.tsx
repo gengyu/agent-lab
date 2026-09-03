@@ -20,14 +20,41 @@ export default function App() {
     const res = await fetch('/api/sessions');
     const data = await res.json();
     setSessions(data);
+    return data;
   };
-  useEffect(() => { fetchSessions(); }, []);
+  useEffect(() => {
+    fetchSessions();
+    // 路由恢复：?project=xxx 或 #/project/xxx
+    const params = new URLSearchParams(window.location.search);
+    const pid = params.get('project') || window.location.hash.replace(/^#\/?project\//, '') || '';
+    if (pid) {
+      fetch(`/api/sessions/${pid}`).then((r) => r.json()).then((p) => {
+        if (p && p.id) {
+          if (p.agentSnapshot) setConfig({ ...p.agentSnapshot, id: p.agentSnapshot.id || `agent_${Date.now()}` });
+          setReplaySession(p);
+          setActiveTraces(p.history ? p.history.flatMap((t: any) => t.traces) : p.traces || []);
+          setView('playground');
+        }
+      });
+    }
+  }, []);
 
   const handleNewAll = () => {
     if (!confirm('新建工程将重置左侧所有配置（工具/模型/提示词）并清空右侧对话，确定？')) return;
     setConfig({ ...DEFAULT_AGENT_CONFIG, id: `agent_${Date.now()}` });
     setActiveTraces([]);
     setReplaySession(null);
+    history.replaceState(null, '', window.location.pathname);
+  };
+
+  const handleLoadProject = (p: any) => {
+    if (p.agentSnapshot) setConfig({ ...p.agentSnapshot, id: p.agentSnapshot.id || `agent_${Date.now()}` });
+    setReplaySession(p);
+    setActiveTraces(p.history ? p.history.flatMap((t: any) => t.traces) : p.traces || []);
+    setView('playground');
+    const url = new URL(window.location.href);
+    url.searchParams.set('project', p.id);
+    history.pushState(null, '', url.toString());
   };
 
   return (
@@ -64,15 +91,7 @@ export default function App() {
         </div>
       ) : view === 'projects' ? (
         <div style={{ flex: 1, overflow: 'auto', background: '#f8fafc' }}>
-          <ProjectsPage
-            onLoad={(p) => {
-              // 加载工程：还原左侧配置 + 右侧对话
-              if (p.agentSnapshot) setConfig({ ...p.agentSnapshot, id: p.agentSnapshot.id || `agent_${Date.now()}` });
-              setReplaySession(p);
-              setActiveTraces(p.history ? p.history.flatMap((t: any) => t.traces) : p.traces || []);
-              setView('playground');
-            }}
-          />
+          <ProjectsPage onLoad={handleLoadProject} />
         </div>
       ) : (
         <div className="app-main">
@@ -85,9 +104,20 @@ export default function App() {
               traces={activeTraces}
               setTraces={setActiveTraces}
               replaySession={replaySession}
-              onSaved={fetchSessions}
+              onSaved={async () => {
+                const data: any = await fetchSessions();
+                // 保存后若当前为已加载工程，刷新 URL 保持
+                if (replaySession?.id) {
+                  const url = new URL(window.location.href);
+                  url.searchParams.set('project', replaySession.id);
+                  history.replaceState(null, '', url.toString());
+                }
+              }}
               onNewAll={handleNewAll}
-              onClearReplay={() => setReplaySession(null)}
+              onClearReplay={() => {
+                setReplaySession(null);
+                history.replaceState(null, '', window.location.pathname);
+              }}
             />
           </main>
         </div>

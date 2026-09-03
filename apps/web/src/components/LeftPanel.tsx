@@ -134,7 +134,15 @@ export default function LeftPanel({ config, onChange, onNav }: Props) {
             </div>
           )}
         </div>
-        <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>当前：{config.modelConfig.provider} / {config.modelConfig.model}</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+          <span style={{ fontSize: 11, fontWeight: 600, color: config.modelConfig.thinkingMode ? '#7c3aed' : '#64748b' }}>思考模式</span>
+          <div className={`switch ${config.modelConfig.thinkingMode ? 'on' : ''}`} onClick={() => onChange({ ...config, modelConfig: { ...config.modelConfig, thinkingMode: !config.modelConfig.thinkingMode } })} style={{ cursor: 'pointer' }}>
+            <div className="switch-dot" />
+          </div>
+          <span style={{ fontSize: 11, color: '#94a3b8' }}>{config.modelConfig.thinkingMode ? '开（慢，更全）' : '关（快）'}</span>
+          {config.modelConfig.thinkingMode && <span style={{ fontSize: 10, color: '#f59e0b', background: '#fffbeb', border: '1px solid #fde68a', padding: '1px 5px', borderRadius: 999 }}>天气等查询会多 10-20s 推理</span>}
+        </div>
+        <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>当前：{config.modelConfig.provider} / {config.modelConfig.model}</div>
       </div>
 
       {/* Tools multi-select */}

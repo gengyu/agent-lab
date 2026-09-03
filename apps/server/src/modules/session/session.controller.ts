@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Delete } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Delete, Put } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma.service';
 
 @Controller('sessions')
@@ -34,6 +34,21 @@ export class SessionController {
         agentSnapshot: JSON.stringify(body.agentSnapshot),
         traces: JSON.stringify(body.traces || []),
         history: body.history ? JSON.stringify(body.history) : null,
+      },
+    } as any);
+    return { ...(row as any), agentSnapshot: JSON.parse((row as any).agentSnapshot), traces: JSON.parse((row as any).traces), history: (row as any).history ? JSON.parse((row as any).history) : null };
+  }
+
+  @Put(':id')
+  async update(@Param('id') id: string, @Body() body: { title?: string; userInput?: string; agentSnapshot?: any; traces?: any[]; history?: any[] }) {
+    const row = await this.prisma.session.update({
+      where: { id },
+      data: {
+        ...(body.title !== undefined ? { title: body.title } : {}),
+        ...(body.userInput !== undefined ? { userInput: body.userInput } : {}),
+        ...(body.agentSnapshot !== undefined ? { agentSnapshot: JSON.stringify(body.agentSnapshot) } : {}),
+        ...(body.traces !== undefined ? { traces: JSON.stringify(body.traces) } : {}),
+        ...(body.history !== undefined ? { history: JSON.stringify(body.history) } : {}),
       },
     } as any);
     return { ...(row as any), agentSnapshot: JSON.parse((row as any).agentSnapshot), traces: JSON.parse((row as any).traces), history: (row as any).history ? JSON.parse((row as any).history) : null };

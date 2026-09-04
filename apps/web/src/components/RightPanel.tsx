@@ -55,6 +55,7 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
   const [history, setHistory] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
   const [defaultUserPrompt, setDefaultUserPrompt] = useState('');
+  const [showDefault, setShowDefault] = useState(false);
   const [autoLoop, setAutoLoop] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [liveMap, setLiveMap] = useState<Record<string, string>>({});
@@ -336,17 +337,22 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
         </div>
       </div>
 
-      {/* 顶部默认用户提示词 */}
-      <div style={{ padding: '12px 20px', background: 'white', borderBottom: '1px solid #e2e8f0' }}>
-        <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', letterSpacing: '0.04em', marginBottom: 6 }}>默认用户提示词 <span style={{ fontWeight: 400, color: '#94a3b8' }}>（如 sol / name 等，会自动拼接到每轮问题前）</span></div>
-        <textarea
-          className="textarea"
-          value={defaultUserPrompt}
-          onChange={(e) => setDefaultUserPrompt(e.target.value)}
-          placeholder="sol: xxx\nname: 张三\nrole: ..."
-          rows={3}
-          style={{ minHeight: 84 }}
-        />
+      {/* 顶部默认用户提示词 — 默认折叠 */}
+      <div style={{ padding: '10px 20px', background: 'white', borderBottom: '1px solid #e2e8f0' }}>
+        <button onClick={() => (document.getElementById('default-prompt-block') as any)?.classList.toggle('hidden')} style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'transparent', border: 'none', cursor: 'pointer', padding: 0 }}>
+          <span style={{ fontSize: 11, fontWeight: 700, color: '#475569', letterSpacing: '0.04em' }}>默认用户提示词 <span style={{ fontWeight: 400, color: '#94a3b8' }}>（sol / name 等）</span> {defaultUserPrompt && <span style={{ background: '#eef2ff', color: '#6366f1', padding: '1px 6px', borderRadius: 999, fontSize: 10, marginLeft: 6 }}>{defaultUserPrompt.split('\n').length} 行</span>}</span>
+          <span style={{ fontSize: 11, color: '#94a3b8' }}>{defaultUserPrompt ? '▾' : '▸'} {defaultUserPrompt ? '收起' : '展开'}</span>
+        </button>
+        <div id="default-prompt-block" className={defaultUserPrompt ? '' : 'hidden'} style={{ marginTop: 8, display: defaultUserPrompt ? 'block' : 'none' }}>
+          <textarea
+            className="textarea"
+            value={defaultUserPrompt}
+            onChange={(e) => setDefaultUserPrompt(e.target.value)}
+            placeholder="sol: xxx\nname: 张三\nrole: ..."
+            rows={3}
+            style={{ minHeight: 84 }}
+          />
+        </div>
       </div>
 
       {replaySession && isReplayMode && (
@@ -371,7 +377,7 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
               <div key={turn.id} className="card" style={{ padding: 12 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <span style={{ fontSize: 11, fontWeight: 700, color: '#6366f1', letterSpacing: '0.04em' }}>Q{idx + 1} · {new Date(turn.createdAt).toLocaleTimeString()}</span>
-                  <button className="btn btn-sm btn-primary" disabled={!!runningId} onClick={() => handleReExecute(idx)}>执行 ▶</button>
+                  <button className="btn btn-sm btn-primary" disabled={!!runningId} onClick={() => handleReExecute(idx)} title="⌘R 重跑本轮">重跑本轮 ↺</button>
                 </div>
 
                 <textarea
@@ -475,11 +481,11 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleSend();
               }}
             />
-            <button className="btn btn-primary" disabled={!!runningId} onClick={handleSend} style={{ alignSelf: 'flex-end', padding: '10px 18px', whiteSpace: 'nowrap' }}>
-              {runningId ? '运行中…' : '发送 ▶'}
+            <button className="btn btn-primary" disabled={!!runningId} onClick={handleSend} style={{ alignSelf: 'flex-end', padding: '10px 18px', whiteSpace: 'nowrap' }} title="⌘+Enter 发送新问">
+              {runningId ? '运行中…' : '发送新问 ▶'}
             </button>
           </div>
-          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>⌘+Enter 快捷发送</div>
+          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>⌘+Enter 发送新问 · ⌘R 重跑本轮</div>
         </div>
         {!autoLoop && history.length > 0 && (() => {
           const last = history[history.length - 1];

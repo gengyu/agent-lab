@@ -137,6 +137,8 @@ export class AgentService {
           toolResult: result,
           // @ts-ignore
           tool_call_id: tc.id,
+          // @ts-ignore
+          rawToolCalls: toolCalls.map((c: any) => ({ id: c.id, type: c.type, function: c.function })),
           timestamp: new Date().toISOString(),
         } as any;
         traces.push(toolTrace);

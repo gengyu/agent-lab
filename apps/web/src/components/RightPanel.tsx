@@ -3,9 +3,11 @@ import type { AgentConfig, TraceStep } from '@agent-harness/shared';
 
 type Turn = {
   id: string;
+  idx?: number;
   userInput: string;
   traces: TraceStep[];
   createdAt: string;
+  superseded?: boolean;
 };
 
 type Props = {
@@ -23,6 +25,8 @@ function badgeFor(type: string) {
   if (type === 'TOOL_CALL') return { label: 'Tool Call', cls: 'badge-tool' };
   if (type === 'TOOL_RESULT') return { label: 'Tool Result', cls: 'badge-result' };
   if (type === 'FINAL_ANSWER') return { label: 'Final Answer', cls: 'badge-final' };
+  if (type === 'PLAN') return { label: 'Plan', cls: 'badge-plan' };
+  if (type === 'RETRY') return { label: 'Retry', cls: 'badge-retry' };
   return { label: type, cls: 'badge-thought' };
 }
 function accentFor(type: string) {
@@ -30,6 +34,8 @@ function accentFor(type: string) {
   if (type === 'TOOL_CALL') return '#f59e0b';
   if (type === 'TOOL_RESULT') return '#06b6d4';
   if (type === 'FINAL_ANSWER') return '#10b981';
+  if (type === 'PLAN') return '#6366f1';
+  if (type === 'RETRY') return '#ef4444';
   return '#e2e8f0';
 }
 
@@ -176,7 +182,7 @@ function SequenceSvg({ userInput, ordered, selId, onSelect }: {
 /** 时序图解弹窗：左序列图，右节点详情 */
 function TraceModal({ turn, turnNo, traces, selId, onSelect, onClose }: {
   turn: { id: string; userInput: string };
-  turnNo: number;
+  turnNo: number | string;
   traces: TraceStep[];
   selId: string;
   onSelect: (traceId: string) => void;
@@ -299,6 +305,8 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
   const [pendingCalls, setPendingCalls] = useState<{ calls: any[]; index: number } | null>(null);
   const [convId, setConvId] = useState<string | null>(null);
   const [flowSel, setFlowSel] = useState<{ turnId: string; traceId: string } | null>(null);
+  // 旧线（被重跑替代的轮）：主时间线只看主线，旧线经分支选择器只读查看
+  const [oldLines, setOldLines] = useState<Turn[]>([]);
   // 重放：纯展示已记录轨迹，不调模型、不改数据
   const [replay, setReplay] = useState<{ turnId: string; idx: number; playing: boolean; speed: number } | null>(null);
   useEffect(() => {
@@ -353,7 +361,9 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
         },
       ];
     } else if (Array.isArray((replaySession as any).turns)) {
-      turns = (replaySession as any).turns;
+      const all = (replaySession as any).turns as Turn[];
+      turns = all.filter((t) => !t.superseded);
+      setOldLines(all.filter((t) => t.superseded));
     }
     setHistory(turns);
     turnsRef.current = turns;
@@ -389,7 +399,8 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
           return true; // 自动执行 / 旧数据：TOOL_CALL 必有结果
         });
         const results = arr.filter((x) => x.type === 'TOOL_RESULT');
-        const content = arr.find((x) => x.type === 'FINAL_ANSWER')?.content;
+        const content = arr.find((x) => x.type === 'FINAL_ANSWER')?.content
+          ?? (arr.find((x) => x.type === 'THOUGHT' && (x as any).meta?.kind === 'compaction') as any)?.content;
         if (calls.length) {
           msgs.push({
             role: 'assistant',
@@ -462,13 +473,22 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
     }
 
     const historyMsgs = isContinue ? buildHistoryMessages(idx, true) : buildHistoryMessages(idx);
+    // 默认提示词去重：全文只发一次（历史里没有才发全文），之后只带一行引用——刷新/改文案后自愈重发全文
+    const fullPrompt = defaultUserPrompt.trim();
+    let effectiveInput = userInput;
+    if (fullPrompt) {
+      const seen = historyMsgs.some((m: any) => typeof m.content === 'string' && m.content.includes(fullPrompt.slice(0, 80)));
+      effectiveInput = seen
+        ? `【任务上下文见上文：${fullPrompt.split('\n')[0].slice(0, 60)}】\n\n用户问题：${userInput}`
+        : `${fullPrompt}\n\n用户问题：${userInput}`;
+    }
     let doneTraces: TraceStep[] = isContinue ? (turnsRef.current[idx]?.traces || []) : opts?.singleStep ? (turnsRef.current[idx]?.traces || []) : [];
     let sawPending = false;
     try {
       const res = await fetch('/api/agent/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agentConfig: { ...config, loopConfig: { ...config.loopConfig, maxSteps: opts?.singleStep ? 1 : config.loopConfig.maxSteps } }, userInput, history: historyMsgs, manualTools: !autoLoop, pendingToolCalls: opts?.pending?.calls, traceIndex: opts?.pending?.index, conversationId: convIdRef.current ?? undefined, turnId, appendMode: !!opts?.isContinue }),
+        body: JSON.stringify({ agentConfig: { ...config, loopConfig: { ...config.loopConfig, maxSteps: opts?.singleStep ? 1 : config.loopConfig.maxSteps } }, userInput: effectiveInput, history: historyMsgs, manualTools: !autoLoop, pendingToolCalls: opts?.pending?.calls, traceIndex: opts?.pending?.index, conversationId: convIdRef.current ?? undefined, turnId, appendMode: !!opts?.isContinue, planJson: turnsRef.current[idx]?.traces?.find((t: any) => t.type === 'PLAN')?.meta?.planJson, skillsDeclared: (turnsRef.current[idx]?.traces || []).filter((t: any) => t.type === 'THOUGHT' && t.meta?.kind === 'skill').map((t: any) => t.meta?.skill) }),
         signal: abort.signal,
       });
       if (!res.body) throw new Error('no body');
@@ -512,6 +532,14 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
             sawPending = true;
             setPendingCalls({ calls: data.calls || [], index: data.index ?? 1 });
             setLiveMap((m) => ({ ...m, [turnId]: (m[turnId] || '') + `\n⏸ 待执行 ${(data.calls || []).length} 个 tool call` }));
+          } else if (event === 'forked') {
+            // 重跑 fork：旧 turn 行已标 superseded，后续轨迹落新行——前端换 key 跟上
+            setHistory((prev) => {
+              const next = [...prev];
+              if (next[idx] && next[idx].id === data.oldTurnId) next[idx] = { ...next[idx], id: data.newTurnId };
+              turnsRef.current = next;
+              return next;
+            });
           } else if (event === 'step_end') {
             doneTraces = [...doneTraces, data];
             setHistory((prev) => {
@@ -590,7 +618,6 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
 
   const handleSend = async () => {
     if (!input.trim() || runningId) return;
-    const effectiveInput = defaultUserPrompt.trim() ? `${defaultUserPrompt.trim()}\n\n用户问题：${input.trim()}` : input.trim();
     const cid = await ensureConversation();
     if (cid) {
       const url = new URL(window.location.href);
@@ -604,7 +631,7 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
     setInput('');
     setPendingCalls(null);
     if (replaySession) onClearReplay();
-    await runTurn(turn.id, effectiveInput, nextHistory.length - 1, { singleStep: !autoLoop });
+    await runTurn(turn.id, input.trim(), nextHistory.length - 1, { singleStep: !autoLoop });
   };
 
   const handleReExecute = async (idx: number) => {
@@ -613,13 +640,16 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
     const draftVal = draftMap[turn.id];
     const rawInput = (draftVal !== undefined ? draftVal : turn.userInput).trim();
     if (!rawInput) return alert('输入不能为空');
-    const effectiveInput = defaultUserPrompt.trim() ? `${defaultUserPrompt.trim()}\n\n用户问题：${rawInput}` : rawInput;
+    // 重跑即 fork：旧线快照进分支（后端标 superseded），供分支选择器只读对比
+    if (turn.traces.length) {
+      setOldLines((prev) => (prev.some((o) => o.id === turn.id) ? prev : [...prev, { ...turn }]));
+    }
     const truncated = history.slice(0, idx + 1).map((t, i) => (i === idx ? { ...t, userInput: rawInput, traces: [] } : t));
     setHistory(truncated);
     turnsRef.current = truncated;
     setTraces(truncated.flatMap((t) => t.traces));
     setPendingCalls(null);
-    await runTurn(turn.id, effectiveInput, idx, { singleStep: !autoLoop });
+    await runTurn(turn.id, rawInput, idx, { singleStep: !autoLoop });
   };
 
   const handleContinue = async () => {
@@ -700,17 +730,39 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
         ) : (
           history.map((turn, idx) => {
             const isRunning = runningId === turn.id;
-            const live = liveMap[turn.id] || '';
             const draftVal = draftMap[turn.id] ?? turn.userInput;
+            const live = liveMap[turn.id] || '';
             const isReplaying = replay?.turnId === turn.id;
             const shownTraces = isReplaying ? turn.traces.slice(0, replay.idx + 1) : turn.traces;
+            const turnIdx = turn.idx ?? idx;
+            const oldForIdx = oldLines.filter((o) => (o.idx ?? -1) === turnIdx && o.id !== turn.id);
             const stepReplay = (d: number) =>
               setReplay((r) => (r ? { ...r, playing: false, idx: Math.min(Math.max(0, r.idx + d), turn.traces.length - 1) } : r));
             return (
               <div key={turn.id} className="card" style={{ padding: 12 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <span style={{ fontSize: 11, fontWeight: 700, color: '#6366f1', letterSpacing: '0.04em' }}>Q{idx + 1} · {new Date(turn.createdAt).toLocaleTimeString()}</span>
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    {oldForIdx.length > 0 && (
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const oid = e.target.value;
+                          if (oid) {
+                            const ot = oldLines.find((o) => o.id === oid);
+                            if (ot) setFlowSel({ turnId: ot.id, traceId: ot.traces[0]?.id || '' });
+                          }
+                          e.target.value = '';
+                        }}
+                        title="查看被重跑替代的旧线（只读）"
+                        style={{ fontSize: 11, border: '1px solid #e2e8f0', borderRadius: 8, padding: '4px 6px', color: '#64748b', background: '#f8fafc', maxWidth: 110 }}
+                      >
+                        <option value="">◂ 旧线({oldForIdx.length})</option>
+                        {oldForIdx.map((o) => (
+                          <option key={o.id} value={o.id}>{new Date(o.createdAt).toLocaleTimeString()} · {o.traces.length}条</option>
+                        ))}
+                      </select>
+                    )}
                     {turn.traces.length > 0 && !isReplaying && (
                       <button className="btn btn-sm" disabled={!!runningId} onClick={() => setReplay({ turnId: turn.id, idx: 0, playing: true, speed: 1500 })} title="不调模型，逐步回放已记录轨迹">重放 ▶</button>
                     )}
@@ -770,7 +822,7 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                           <div className="step-body" style={{ padding: '10px 12px' }}>
                             <div className="step-head">
                               <span className={`step-badge ${b.cls}`}>● {b.label}</span>
-                              <span className="step-meta">Step {t.index} · {new Date(t.timestamp).toLocaleTimeString()} {t.latencyMs ? `· ${t.latencyMs}ms` : ''}</span>
+                              <span className="step-meta">Step {t.index} · {new Date(t.timestamp).toLocaleTimeString()} {t.latencyMs ? `· ${t.latencyMs}ms` : ''}{(t.meta as any)?.usage ? ` · ${(t.meta as any).usage.promptTokens ?? '?'}+${(t.meta as any).usage.completionTokens ?? '?'}tk` : ''}</span>
                             </div>
                             {t.type === 'TOOL_CALL' && (() => {
                               const a: any = (t as any).toolArgs || {};
@@ -804,6 +856,8 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
                               );
                             })()}
                             {t.type === 'FINAL_ANSWER' && <pre style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.6, background: '#f0fdf4', border: '1px solid #a7f3d0', padding: 8, borderRadius: 8, whiteSpace: 'pre-wrap' }}>{t.content}</pre>}
+                            {t.type === 'PLAN' && <pre style={{ marginTop: 6, fontSize: 12.5, lineHeight: 1.6, background: '#eef2ff', border: '1px solid #c7d2fe', padding: 8, borderRadius: 8, whiteSpace: 'pre-wrap' }}>{t.content}</pre>}
+                            {t.type === 'RETRY' && <div style={{ marginTop: 6, fontSize: 12, color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', padding: '6px 8px', borderRadius: 8 }}>↻ {t.content}</div>}
                           </div>
                         </div>
                       );
@@ -901,15 +955,16 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
         <div style={{ flex: '0 0 30vh', minHeight: 80 }} aria-hidden />
       </div>
 
-      {/* 时序图解弹窗 */}
+      {/* 时序图解弹窗（主线 + 旧线只读共用） */}
       {flowSel && (() => {
-        const fi = history.findIndex((t) => t.id === flowSel.turnId);
-        const ft = history[fi];
+        const ft = (history.find((t) => t.id === flowSel.turnId) ?? oldLines.find((t) => t.id === flowSel.turnId)) as Turn | undefined;
         if (!ft) return null;
+        const fi = history.findIndex((t) => t.id === ft.id);
+        const fno = fi >= 0 ? fi + 1 : (ft.idx ?? -1) >= 0 ? (ft.idx as number) + 1 : '?';
         return (
           <TraceModal
             turn={ft}
-            turnNo={fi + 1}
+            turnNo={fno}
             traces={ft.traces}
             selId={flowSel.traceId}
             onSelect={(tid) => setFlowSel({ turnId: ft.id, traceId: tid })}

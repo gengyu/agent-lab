@@ -46,10 +46,11 @@ model Turn {
   idx            Int
   userInput      String
   createdAt      DateTime @default(now())
+  superseded     Boolean  @default(false) // 被重跑替代的旧线：默认只看主线，可切回对比
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   traces         Trace[]
 
-  @@unique([conversationId, idx])
+  @@index([conversationId, idx])
 }
 
 model Trace {

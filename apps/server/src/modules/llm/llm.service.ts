@@ -3,7 +3,9 @@ import type { AgentConfig, ChatMessage } from '@agent-harness/shared';
 import OpenAI from 'openai';
 import type { ChatCompletionChunk, ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 
-export type LlmChunk = { delta: string; done: boolean; toolCalls?: any[]; thinking?: string };
+export type LlmUsage = { promptTokens?: number; completionTokens?: number; totalTokens?: number };
+
+export type LlmChunk = { delta: string; done: boolean; toolCalls?: any[]; thinking?: string; usage?: LlmUsage };
 
 function stripGoPrefix(model: string): string {
   return model.startsWith('opencode-go/') ? model.slice('opencode-go/'.length) : model;
@@ -15,6 +17,24 @@ export class LlmService {
     // openai 库会自动读取 https_proxy 等环境变量（需 NODE_USE_ENV_PROXY=1 或新版 Bun 已支持）
     // 为确保 muse 走代理，依赖进程已 export https_proxy=http://127.0.0.1:7897
     return new OpenAI({ apiKey: modelConfig.apiKey, baseURL: modelConfig.baseUrl });
+  }
+
+  /** 部分推理模型拒收 temperature / token 上限：报错则剥掉重试一次，保证演示不断 */
+  private async resilientCreate(kind: 'chat' | 'responses', client: OpenAI, body: any): Promise<any> {
+    try {
+      return kind === 'chat'
+        ? await client.chat.completions.create(body)
+        : await (client as any).responses.create(body);
+    } catch (e: any) {
+      const msg = String(e?.message || e);
+      if (/temperature|max_?tokens|max_output/i.test(msg)) {
+        const { temperature, max_tokens, max_output_tokens, ...rest } = body;
+        return kind === 'chat'
+          ? await client.chat.completions.create(rest)
+          : await (client as any).responses.create(rest);
+      }
+      throw e;
+    }
   }
 
   private isResponsesModel(model: string): boolean {
@@ -29,9 +49,12 @@ export class LlmService {
     const model = stripGoPrefix(modelConfig.model);
     const useResponses = this.isResponsesModel(model);
     const thinking = !!(modelConfig as any).thinkingMode;
+    // 模型管理页的配置必须真实发出去（演示保真），缺省给温和值
+    const temperature = modelConfig.temperature ?? 0.7;
+    const maxTokens = modelConfig.maxTokens ?? 1024;
 
     if (useResponses) {
-      yield* this.responsesStream(client, model, messages, tools, thinking);
+      yield* this.responsesStream(client, model, messages, tools, thinking, { temperature, maxTokens });
       return;
     }
 
@@ -40,17 +63,24 @@ export class LlmService {
       function: { name: t.name, description: t.description, parameters: t.parameters as any },
     }));
 
-    const stream: any = await client.chat.completions.create({
+    const stream: any = await this.resilientCreate('chat', client, {
       model,
       messages: messages as unknown as ChatCompletionMessageParam[],
       stream: true,
+      stream_options: { include_usage: true } as any,
+      temperature,
+      max_tokens: maxTokens,
       ...(chatTools?.length ? { tools: chatTools } : {}),
       // 思考关时显式 low，避免模型默认 high 导致 23s
       ...(thinking ? { reasoning: { effort: 'high' } as any } : { reasoning: { effort: 'low' } as any }),
-    } as any);
+    });
 
     let toolCallsAcc: Record<number, any> = {};
     for await (const chunk of stream as AsyncIterable<ChatCompletionChunk>) {
+      const u: any = (chunk as any).usage;
+      if (u) {
+        yield { delta: '', done: false, usage: { promptTokens: u.prompt_tokens, completionTokens: u.completion_tokens, totalTokens: u.total_tokens } };
+      }
       const delta: any = (chunk as any).choices?.[0]?.delta;
       const reasoningDelta = delta?.reasoning_content ?? delta?.reasoning ?? (chunk as any).choices?.[0]?.message?.reasoning_content;
       if (reasoningDelta) {
@@ -105,12 +135,15 @@ export class LlmService {
     return tools.filter((t: any) => t.enabled !== false).map((t: any) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false }));
   }
 
-  private async *responsesStream(client: OpenAI, model: string, messages: ChatMessage[], tools: any[], thinking?: boolean): AsyncGenerator<LlmChunk> {
+  private async *responsesStream(client: OpenAI, model: string, messages: ChatMessage[], tools: any[], thinking?: boolean, sampling?: { temperature: number; maxTokens: number }): AsyncGenerator<LlmChunk> {
     const input = this.toResponsesInput(messages);
     const resTools = this.toResponsesTools(tools);
     const reasoningParam = thinking ? { reasoning: { effort: 'high', summary: 'auto' } } : { reasoning: { effort: 'low', summary: 'auto' } };
+    const samplingParam = sampling ? { temperature: sampling.temperature, max_output_tokens: sampling.maxTokens } : {};
+    const toUsage = (u: any): LlmUsage | null =>
+      u ? { promptTokens: u.input_tokens, completionTokens: u.output_tokens, totalTokens: u.total_tokens } : null;
     try {
-      const stream: any = await (client as any).responses.create({ model, input, tools: resTools, stream: true, ...reasoningParam } as any);
+      const stream: any = await this.resilientCreate('responses', client, { model, input, tools: resTools, stream: true, ...reasoningParam, ...samplingParam });
       let textBuf = '';
       // 按输出槽位累积 function_call：兼容只发 item.done / args.done 而 completed 不内联 output 的网关
       const callSlots = new Map<string, { id: string; name: string; args: string }>();
@@ -154,6 +187,8 @@ export class LlmService {
               if (item.type === 'function_call') upsertCall(String(item.call_id ?? item.id ?? `auto_${callSlots.size}`), { id: item.call_id ?? item.id, name: item.name ?? '', args: item.arguments ?? undefined });
             }
           }
+          const u = toUsage((event as any).response?.usage || (event as any).usage);
+          if (u) yield { delta: '', done: false, usage: u };
         }
       }
       const seenIds = new Set<string>();
@@ -164,7 +199,9 @@ export class LlmService {
       }
       if (toolCalls.length) yield { delta: '', done: false, toolCalls: toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.args } })) };
       if (!textBuf && toolCalls.length === 0) {
-        const resp: any = await (client as any).responses.create({ model, input, tools: resTools, stream: false, ...reasoningParam } as any);
+        const resp: any = await this.resilientCreate('responses', client, { model, input, tools: resTools, stream: false, ...reasoningParam, ...samplingParam });
+        const ru = toUsage(resp.usage);
+        if (ru) yield { delta: '', done: false, usage: ru };
         const out: any[] = resp.output || [];
         for (const item of out) {
           if (item.type === 'message' && item.content) for (const c of item.content) if (c.type === 'output_text' && c.text) textBuf += c.text;
@@ -176,8 +213,10 @@ export class LlmService {
       yield { delta: '', done: true };
       return;
     } catch (e) {
-      const response: any = await (client as any).responses.create({ model, input, tools: resTools, stream: false, ...reasoningParam } as any);
+      const response: any = await this.resilientCreate('responses', client, { model, input, tools: resTools, stream: false, ...reasoningParam, ...samplingParam });
     const output: any[] = response.output || [];
+    const ru = toUsage(response.usage);
+    if (ru) yield { delta: '', done: false, usage: ru };
     const textParts: string[] = [];
     const toolCalls: { id: string; name: string; args: string }[] = [];
     const reasoningParts: string[] = [];

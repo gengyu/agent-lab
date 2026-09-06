@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, Post, Delete, Put } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Delete, Put, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { PrismaService } from '../../common/prisma.service';
 
 @Controller('conversations')
@@ -32,8 +33,10 @@ export class ConversationController {
       agentSnapshot: JSON.parse(c.agentSnapshot),
       turns: c.turns.map((t: any, i: number) => ({
         id: t.id,
+        idx: t.idx,
         userInput: t.userInput,
         createdAt: t.createdAt,
+        superseded: !!t.superseded,
         traces: (t.traces || []).map((tr: any, j: number) => this.mapTrace(tr, j)),
       })),
       createdAt: c.createdAt,
@@ -55,9 +58,37 @@ export class ConversationController {
     return convs.map((c) => this.mapConv(c));
   }
 
-  @Get(':id')
-  async getOne(@Param('id') id: string) {
+  /** 导出 JSONL（一行一事件，jq 可查，对齐 Claude Code transcript 排查体验） */
+  @Get(':id/export')
+  async exportJsonl(@Param('id') id: string, @Res() res: Response) {
     const c: any = await this.prisma.conversation.findUnique({ where: { id }, include: this.includeFull() });
+    if (!c) {
+      res.status(404).json({ error: 'not found' });
+      return;
+    }
+    const lines: string[] = [];
+    lines.push(JSON.stringify({ type: 'conversation', id: c.id, title: c.title, exportedAt: new Date().toISOString() }));
+    for (const t of c.turns) {
+      lines.push(JSON.stringify({ type: 'turn', id: t.id, idx: t.idx, userInput: t.userInput, createdAt: t.createdAt }));
+      const traces = [...(t.traces || [])].sort((a: any, b: any) => (a.seq ?? 0) - (b.seq ?? 0));
+      for (const tr of traces) {
+        lines.push(JSON.stringify({
+          type: 'trace', turnId: t.id, step: tr.idx, seq: tr.seq,
+          traceType: tr.type, content: tr.content, toolName: tr.toolName,
+          toolArgs: tr.toolArgs ? JSON.parse(tr.toolArgs) : null,
+          toolResult: tr.toolResult ? JSON.parse(tr.toolResult) : null,
+          toolCallId: tr.toolCallId || null,
+          latencyMs: tr.latencyMs, timestamp: tr.timestamp,
+        }));
+      }
+    }
+    res.setHeader('Content-Type', 'application/x-ndjson');
+    res.setHeader('Content-Disposition', `attachment; filename="conversation-${id}.jsonl"`);
+    res.send(lines.join('\n') + '\n');
+  }
+
+  @Get(':id')
+  async getOne(@Param('id') id: string) {    const c: any = await this.prisma.conversation.findUnique({ where: { id }, include: this.includeFull() });
     if (!c) {
       // fallback to legacy Session for verification URL cmtjvv6250000wfe0ddlvxbyp
       const s: any = await this.prisma.session.findUnique({ where: { id } });

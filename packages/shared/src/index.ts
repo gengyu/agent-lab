@@ -30,6 +30,10 @@ export type AgentConfig = {
   loopConfig: {
     maxSteps: number;
     stopOnNoToolCall: boolean;
+    /** 记忆压缩：messages 字符超此阈值即摘要最老部分，默认 48000（约 12k token，chars/4 估算） */
+    compactThresholdChars?: number;
+    /** 压缩时保留最近 N 条消息原文，默认 12 */
+    compactKeepMessages?: number;
   };
   createdAt?: string;
   updatedAt?: string;
@@ -42,7 +46,7 @@ export type ChatMessage = {
   name?: string;
 };
 
-export type TraceStepType = 'THOUGHT' | 'TOOL_CALL' | 'TOOL_RESULT' | 'FINAL_ANSWER' | 'LLM_CHUNK';
+export type TraceStepType = 'THOUGHT' | 'TOOL_CALL' | 'TOOL_RESULT' | 'FINAL_ANSWER' | 'LLM_CHUNK' | 'PLAN' | 'RETRY';
 
 export type TraceStep = {
   id: string;

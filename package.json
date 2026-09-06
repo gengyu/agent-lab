@@ -5,12 +5,12 @@
   "workspaces": ["apps/*", "packages/*"],
   "scripts": {
     "dev": "bun run --filter '*' dev",
-    "dev:server": "bun --cwd apps/server dev",
-    "dev:web": "bun --cwd apps/web dev",
+    "dev:server": "bun run --filter @agent-harness/server dev",
+    "dev:web": "bun run --filter @agent-harness/web dev",
     "build": "bun run --filter '*' build",
-    "db:generate": "bun --cwd apps/server prisma:generate",
-    "db:migrate": "bun --cwd apps/server prisma:migrate",
-    "db:studio": "bun --cwd apps/server prisma:studio"
+    "db:generate": "bun run --filter @agent-harness/server prisma:generate",
+    "db:migrate": "bun run --filter @agent-harness/server prisma:migrate",
+    "db:studio": "bun run --filter @agent-harness/server prisma:studio"
   },
   "packageManager": "bun@1.3.13"
 }

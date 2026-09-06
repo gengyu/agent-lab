@@ -47,11 +47,19 @@ export type TraceStepType = 'THOUGHT' | 'TOOL_CALL' | 'TOOL_RESULT' | 'FINAL_ANS
 export type TraceStep = {
   id: string;
   index: number;
+  /** turn 内单调序（落库 seq），回放/重建的可靠排序 */
+  seq?: number;
   type: TraceStepType;
   content: string;
   toolName?: string;
   toolArgs?: any;
   toolResult?: any;
+  /** provider 的 tool_call id，续跑/回放 linkage；兼容读旧字段 tool_call_id */
+  toolCallId?: string;
+  /** 该步完整的原始 tool_calls 数组 */
+  rawToolCalls?: any;
+  /** 扩展位：{kind:'thinking'} 标思考、{declared:true} 标已申报未执行 */
+  meta?: Record<string, any> | null;
   latencyMs?: number;
   usage?: { promptTokens?: number; completionTokens?: number };
   timestamp: string;

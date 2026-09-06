@@ -112,9 +112,26 @@ export class LlmService {
     try {
       const stream: any = await (client as any).responses.create({ model, input, tools: resTools, stream: true, ...reasoningParam } as any);
       let textBuf = '';
+      // 按输出槽位累积 function_call：兼容只发 item.done / args.done 而 completed 不内联 output 的网关
+      const callSlots = new Map<string, { id: string; name: string; args: string }>();
+      const slotKey = (ev: any, item?: any) =>
+        String(ev?.output_index ?? item?.call_id ?? item?.id ?? `auto_${callSlots.size}`);
+      const upsertCall = (key: string, patch: { id?: string; name?: string; args?: string; appendArgs?: string }) => {
+        let cur = callSlots.get(key);
+        if (!cur) { cur = { id: key, name: '', args: '' }; callSlots.set(key, cur); }
+        if (patch.id) {
+          // id 落定后把槽位迁移到稳定 key，避免 index key 与 id key 重复计数
+          if (patch.id !== key && callSlots.get(key) === cur) { callSlots.delete(key); callSlots.set(patch.id, cur); key = patch.id; }
+          cur.id = patch.id;
+        }
+        if (patch.name) cur.name = patch.name;
+        if (patch.args !== undefined && patch.args.length >= cur.args.length) cur.args = patch.args;
+        if (patch.appendArgs) cur.args += patch.appendArgs;
+      };
       const toolCalls: { id: string; name: string; args: string }[] = [];
       for await (const event of stream) {
         const type = (event as any).type;
+        const ev = event as any;
         if ((type === 'response.reasoning.delta' || type === 'response.reasoning_summary.delta') && (event as any).delta) {
           const d = (event as any).delta as string;
           yield { delta: '', done: false, thinking: d };
@@ -122,15 +139,28 @@ export class LlmService {
           const d = (event as any).delta as string;
           textBuf += d;
           yield { delta: d, done: false };
-        } else if (type === 'response.function_call.delta' || type === 'response.output_item.delta') {
+        } else if (type === 'response.output_item.added' && ev.item?.type === 'function_call') {
+          upsertCall(slotKey(ev, ev.item), { id: ev.item.call_id ?? ev.item.id, name: ev.item.name ?? '' });
+        } else if (type === 'response.function_call_arguments.delta' && typeof ev.delta === 'string') {
+          upsertCall(String(ev.output_index ?? ev.item_id ?? `auto_${callSlots.size}`), { appendArgs: ev.delta });
+        } else if (type === 'response.output_item.done' && ev.item?.type === 'function_call') {
+          upsertCall(slotKey(ev, ev.item), { id: ev.item.call_id ?? ev.item.id, name: ev.item.name ?? '', args: ev.item.arguments ?? undefined });
+        } else if (type === 'response.function_call_arguments.done') {
+          upsertCall(String(ev.output_index ?? ev.item_id ?? `auto_${callSlots.size}`), { args: typeof ev.arguments === 'string' ? ev.arguments : undefined });
         } else if (type === 'response.completed' || type === 'response.output_text.done') {
           const out = (event as any).response?.output || (event as any).output;
           if (out) {
             for (const item of out) {
-              if (item.type === 'function_call') toolCalls.push({ id: item.call_id ?? item.id ?? `call_${toolCalls.length}`, name: item.name ?? '', args: item.arguments ?? '{}' });
+              if (item.type === 'function_call') upsertCall(String(item.call_id ?? item.id ?? `auto_${callSlots.size}`), { id: item.call_id ?? item.id, name: item.name ?? '', args: item.arguments ?? undefined });
             }
           }
         }
+      }
+      const seenIds = new Set<string>();
+      for (const c of callSlots.values()) {
+        if (!c.name || seenIds.has(c.id)) continue;
+        seenIds.add(c.id);
+        toolCalls.push({ id: c.id, name: c.name, args: c.args || '{}' });
       }
       if (toolCalls.length) yield { delta: '', done: false, toolCalls: toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.args } })) };
       if (!textBuf && toolCalls.length === 0) {

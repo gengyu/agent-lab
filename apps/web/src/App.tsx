@@ -72,27 +72,28 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <header className="app-header">
+      <aside className="app-side">
         <div className="brand">
           <div className="brand-mark">A</div>
           <div>
-            <div className="brand-title">Agent Harness Platform</div>
-            <div className="brand-sub">对话演进 · 一问一答 · 单步重执行</div>
+            <div className="brand-title">Agent Harness</div>
+            <div className="brand-sub">对话演进 · 单步重执行</div>
           </div>
-          <span className="badge badge-live" style={{ marginLeft: 10 }}>Mock Ready</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button className={`btn btn-sm ${view === 'playground' ? 'btn-primary' : ''}`} onClick={() => setView('playground')}>演练场</button>
-          <button className={`btn btn-sm ${view === 'projects' ? 'btn-primary' : ''}`} onClick={() => setView('projects')}>Agent 工程</button>
-          <button className={`btn btn-sm ${view === 'tools' ? 'btn-primary' : ''}`} onClick={() => setView('tools')}>工具管理</button>
-          <button className={`btn btn-sm ${view === 'models' ? 'btn-primary' : ''}`} onClick={() => setView('models')}>模型管理</button>
-          <span style={{ margin: '0 8px', opacity: 0.2 }}>|</span>
+        <nav style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 16 }}>
+          <button className={`btn btn-sm ${view === 'playground' ? 'btn-primary' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => setView('playground')}>演练场</button>
+          <button className={`btn btn-sm ${view === 'projects' ? 'btn-primary' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => setView('projects')}>Agent 工程</button>
+          <button className={`btn btn-sm ${view === 'tools' ? 'btn-primary' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => setView('tools')}>工具管理</button>
+          <button className={`btn btn-sm ${view === 'models' ? 'btn-primary' : ''}`} style={{ justifyContent: 'flex-start' }} onClick={() => setView('models')}>模型管理</button>
+        </nav>
+        <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <span className="badge badge-live" style={{ alignSelf: 'flex-start' }}>Mock Ready</span>
           <div className="header-actions">
             <span className="dot" />
             <span>4783 / 4784</span>
           </div>
         </div>
-      </header>
+      </aside>
 
       {view === 'models' ? (
         <div style={{ flex: 1, overflow: 'auto', background: '#f8fafc' }}>

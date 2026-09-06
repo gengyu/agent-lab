@@ -5,37 +5,59 @@ import { PrismaService } from '../../common/prisma.service';
 export class ConversationController {
   constructor(private prisma: PrismaService) {}
 
-  @Get()
-  async list() {
-    const convs = await this.prisma.conversation.findMany({ orderBy: { createdAt: 'desc' }, take: 50, include: { turns: { orderBy: { idx: 'asc' }, include: { traces: { orderBy: { idx: 'asc' } } } } } });
-    return convs.map((c) => ({
+  /** 轨迹行 -> API 形状：含回放/续跑所需的 seq / toolCallId / rawToolCalls / meta */
+  private mapTrace(tr: any, j: number) {
+    return {
+      id: tr.id,
+      index: tr.idx,
+      seq: tr.seq ?? j,
+      type: tr.type,
+      content: tr.content,
+      toolName: tr.toolName,
+      toolArgs: tr.toolArgs ? JSON.parse(tr.toolArgs) : null,
+      toolResult: tr.toolResult ? JSON.parse(tr.toolResult) : null,
+      toolCallId: tr.toolCallId || null,
+      rawToolCalls: tr.rawToolCalls ? JSON.parse(tr.rawToolCalls) : null,
+      meta: tr.meta ? JSON.parse(tr.meta) : null,
+      latencyMs: tr.latencyMs,
+      timestamp: tr.timestamp.toISOString(),
+    };
+  }
+
+  private mapConv(c: any) {
+    return {
       id: c.id,
       title: c.title,
       defaultUserPrompt: c.defaultUserPrompt,
       agentSnapshot: JSON.parse(c.agentSnapshot),
-      turns: c.turns.map((t) => ({
+      turns: c.turns.map((t: any, i: number) => ({
         id: t.id,
         userInput: t.userInput,
         createdAt: t.createdAt,
-        traces: t.traces.map((tr) => ({
-          id: tr.id,
-          index: tr.idx,
-          type: tr.type,
-          content: tr.content,
-          toolName: tr.toolName,
-          toolArgs: tr.toolArgs ? JSON.parse(tr.toolArgs) : null,
-          toolResult: tr.toolResult ? JSON.parse(tr.toolResult) : null,
-          latencyMs: tr.latencyMs,
-          timestamp: tr.timestamp.toISOString(),
-        })),
+        traces: (t.traces || []).map((tr: any, j: number) => this.mapTrace(tr, j)),
       })),
       createdAt: c.createdAt,
-    }));
+    };
+  }
+
+  private includeFull() {
+    return {
+      turns: {
+        orderBy: { idx: 'asc' as const },
+        include: { traces: { orderBy: [{ seq: 'asc' as const }, { idx: 'asc' as const }] } },
+      },
+    };
+  }
+
+  @Get()
+  async list() {
+    const convs = await this.prisma.conversation.findMany({ orderBy: { createdAt: 'desc' }, take: 50, include: this.includeFull() });
+    return convs.map((c) => this.mapConv(c));
   }
 
   @Get(':id')
   async getOne(@Param('id') id: string) {
-    const c: any = await this.prisma.conversation.findUnique({ where: { id }, include: { turns: { orderBy: { idx: 'asc' }, include: { traces: { orderBy: { idx: 'asc' } } } } } });
+    const c: any = await this.prisma.conversation.findUnique({ where: { id }, include: this.includeFull() });
     if (!c) {
       // fallback to legacy Session for verification URL cmtjvv6250000wfe0ddlvxbyp
       const s: any = await this.prisma.session.findUnique({ where: { id } });
@@ -52,29 +74,7 @@ export class ConversationController {
         legacy: true,
       };
     }
-    return {
-      id: c.id,
-      title: c.title,
-      defaultUserPrompt: c.defaultUserPrompt,
-      agentSnapshot: JSON.parse(c.agentSnapshot),
-      turns: c.turns.map((t: any) => ({
-        id: t.id,
-        userInput: t.userInput,
-        createdAt: t.createdAt,
-        traces: t.traces.map((tr: any) => ({
-          id: tr.id,
-          index: tr.idx,
-          type: tr.type,
-          content: tr.content,
-          toolName: tr.toolName,
-          toolArgs: tr.toolArgs ? JSON.parse(tr.toolArgs) : null,
-          toolResult: tr.toolResult ? JSON.parse(tr.toolResult) : null,
-          latencyMs: tr.latencyMs,
-          timestamp: tr.timestamp.toISOString(),
-        })),
-      })),
-      createdAt: c.createdAt,
-    };
+    return this.mapConv(c);
   }
 
   @Post()
@@ -91,29 +91,50 @@ export class ConversationController {
             userInput: t.userInput,
             createdAt: t.createdAt ? new Date(t.createdAt) : new Date(),
             traces: {
-              create: (t.traces || []).map((tr: any, j: number) => ({
-                id: tr.id || undefined,
-                idx: tr.index ?? j,
-                type: tr.type,
-                content: tr.content || null,
-                toolName: tr.toolName || null,
-                toolArgs: tr.toolArgs ? JSON.stringify(tr.toolArgs) : null,
-                toolResult: tr.toolResult ? JSON.stringify(tr.toolResult) : null,
-                latencyMs: tr.latencyMs || null,
-                timestamp: tr.timestamp ? new Date(tr.timestamp) : new Date(),
-              })),
+              create: (t.traces || []).map((tr: any, j: number) => this.traceData(tr, j)),
             },
           })),
         },
       },
-      include: { turns: { include: { traces: true } } },
+      include: this.includeFull(),
     });
-    return conv;
+    return this.mapConv(conv);
+  }
+
+  /** TraceStep -> DB 行（POST/PUT 全量写入共用） */
+  private traceData(tr: any, j: number) {
+    return {
+      id: tr.id || undefined,
+      idx: tr.index ?? j,
+      seq: tr.seq ?? j,
+      type: tr.type,
+      content: tr.content || null,
+      toolName: tr.toolName || null,
+      toolArgs: tr.toolArgs !== undefined && tr.toolArgs !== null ? JSON.stringify(tr.toolArgs) : null,
+      toolResult: tr.toolResult !== undefined && tr.toolResult !== null ? JSON.stringify(tr.toolResult) : null,
+      latencyMs: tr.latencyMs || null,
+      toolCallId: tr.toolCallId || tr.tool_call_id || null,
+      rawToolCalls: tr.rawToolCalls ? JSON.stringify(tr.rawToolCalls) : null,
+      meta: tr.meta ? JSON.stringify(tr.meta) : null,
+      timestamp: tr.timestamp ? new Date(tr.timestamp) : new Date(),
+    };
   }
 
   @Put(':id')
   async update(@Param('id') id: string, @Body() body: any) {
-    // replace turns/traces
+    // 软更新：不带 turns = 只改元数据（durable run log 运行期已落库，保存按钮走这条）
+    if (body.turns === undefined && body.history === undefined) {
+      const conv = await this.prisma.conversation.update({
+        where: { id },
+        data: {
+          ...(body.title !== undefined ? { title: body.title } : {}),
+          ...(body.defaultUserPrompt !== undefined ? { defaultUserPrompt: body.defaultUserPrompt } : {}),
+          ...(body.agentSnapshot ? { agentSnapshot: JSON.stringify(body.agentSnapshot) } : {}),
+        },
+      });
+      return { ...conv, agentSnapshot: JSON.parse(conv.agentSnapshot) };
+    }
+    // replace turns/traces（显式全量写，保留给外部工具）
     await this.prisma.trace.deleteMany({ where: { turn: { conversationId: id } } });
     await this.prisma.turn.deleteMany({ where: { conversationId: id } });
     const conv = await this.prisma.conversation.update({
@@ -129,24 +150,14 @@ export class ConversationController {
             userInput: t.userInput,
             createdAt: t.createdAt ? new Date(t.createdAt) : new Date(),
             traces: {
-              create: (t.traces || []).map((tr: any, j: number) => ({
-                id: tr.id || undefined,
-                idx: tr.index ?? j,
-                type: tr.type,
-                content: tr.content || null,
-                toolName: tr.toolName || null,
-                toolArgs: tr.toolArgs ? JSON.stringify(tr.toolArgs) : null,
-                toolResult: tr.toolResult ? JSON.stringify(tr.toolResult) : null,
-                latencyMs: tr.latencyMs || null,
-                timestamp: tr.timestamp ? new Date(tr.timestamp) : new Date(),
-              })),
+              create: (t.traces || []).map((tr: any, j: number) => this.traceData(tr, j)),
             },
           })),
         },
       },
-      include: { turns: { include: { traces: true } } },
+      include: this.includeFull(),
     });
-    return conv;
+    return this.mapConv(conv);
   }
 
   @Delete(':id')

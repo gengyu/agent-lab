@@ -55,13 +55,17 @@ model Turn {
 model Trace {
   id        String   @id @default(cuid())
   turnId    String
-  idx       Int
+  idx       Int      // step 序号（同 step 多条共享）
+  seq       Int      @default(0) // turn 内单调序，回放/重建的可靠排序
   type      String   // THOUGHT | TOOL_CALL | TOOL_RESULT | FINAL_ANSWER
   content   String?
   toolName  String?
   toolArgs  String?  // JSON
   toolResult String? // JSON
   latencyMs Int?
+  toolCallId String? // provider 的 call id，续跑/回放 linkage 唯一键
+  rawToolCalls String? // JSON：该步完整的原始 tool_calls
+  meta      String?  // JSON 扩展位：{kind:'thinking'} / {declared:true} 等
   timestamp DateTime @default(now())
   turn      Turn     @relation(fields: [turnId], references: [id], onDelete: Cascade)
 }

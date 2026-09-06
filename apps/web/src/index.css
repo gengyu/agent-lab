@@ -37,14 +37,14 @@ a { color: inherit; }
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* Layout */
-.app-shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-.app-header {
-  height: 56px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 0 20px;
+.app-shell { display: flex; flex-direction: row; height: 100vh; overflow: hidden; }
+.app-side {
+  width: 184px; flex-shrink: 0;
+  display: flex; flex-direction: column;
+  padding: 16px 12px;
   background: rgba(255,255,255,0.9); backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border);
-  position: sticky; top: 0; z-index: 10;
+  border-right: 1px solid var(--border);
+  z-index: 10;
 }
 .brand { display: flex; align-items: center; gap: 12px; }
 .brand-mark {
@@ -61,7 +61,7 @@ a { color: inherit; }
 
 .app-main { display: flex; flex: 1; overflow: hidden; }
 .pane-left {
-  width: 58%; min-width: 520px; max-width: 720px; flex-shrink: 0;
+  width: 52%; min-width: 380px; max-width: 720px; flex-shrink: 0;
   background: #f8fafc;
   border-right: 1px solid var(--border);
   overflow: auto;
@@ -69,6 +69,7 @@ a { color: inherit; }
 }
 .pane-right {
   flex: 1; min-width: 380px; display: flex; flex-direction: column; overflow: hidden; background: transparent;
+  padding: 12px 16px 0; gap: 12px;
 }
 
 /* Cards */
@@ -149,12 +150,14 @@ a { color: inherit; }
 
 /* Right pane */
 .right-header {
-  padding: 14px 20px; background: rgba(255,255,255,0.75); backdrop-filter: blur(8px);
-  border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 16px; background: white;
+  border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  flex-shrink: 0;
 }
 .right-title { font-size: 14px; font-weight: 700; letter-spacing: -0.02em; display: flex; align-items: center; gap: 8px; }
 .right-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
-.timeline-wrap { flex: 1; overflow: auto; padding: 18px 20px 0; display: flex; flex-direction: column; }
+.timeline-wrap { flex: 1; overflow: auto; padding: 2px 2px 0; display: flex; flex-direction: column; scrollbar-gutter: stable; }
 .live-card {
   background: white; border: 1px solid #ddd6fe; border-radius: 12px; padding: 12px 14px;
   box-shadow: 0 4px 16px rgba(99,102,241,0.08); margin-bottom: 14px;
@@ -162,7 +165,7 @@ a { color: inherit; }
 .live-head { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--primary); display: flex; align-items: center; gap: 6px; }
 .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); animation: blink 1s infinite; }
 @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
-.live-text { margin-top: 8px; font-size: 13px; line-height: 1.6; color: var(--text); min-height: 20px; white-space: pre-wrap; }
+.live-text { margin-top: 8px; font-size: 13px; line-height: 1.6; color: var(--text); min-height: 20px; white-space: pre-wrap; scrollbar-gutter: stable; }
 
 .input-bar {
   padding: 14px 0 20px; background: transparent;
@@ -204,5 +207,5 @@ a { color: inherit; }
 .empty-icon { width: 48px; height: 48px; border-radius: 12px; background: white; border: 1px solid var(--border); display: grid; place-items: center; margin: 0 auto 10px; font-size: 20px; box-shadow: var(--shadow-sm); }
 
 /* Responsive tweak */
-@media (max-width: 1200px) { .pane-left { width: 54%; min-width: 440px; } }
+@media (max-width: 1200px) { .pane-left { width: 38%; min-width: 340px; } }
 @media (max-width: 900px) { .pane-left { width: 100%; max-width: none; } .app-main { flex-direction: column; } .pane-right { min-width: 0; } }

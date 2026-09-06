@@ -1,5 +1,6 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma.service';
+import { BUILTIN_TOOLS } from '../../tools';
 import * as crypto from 'crypto';
 
 export type StoredModel = {
@@ -58,7 +59,6 @@ export class ConfigService implements OnModuleInit {
 
   private async ensureSeed() {
     const countM = await this.prisma.modelRegistry.count();
-    const countT = await this.prisma.toolRegistry.count();
     const hasConfig = await this.prisma.appConfig.findUnique({ where: { id: 'default' } });
     if (countM === 0) {
       const baseUrl = process.env.OPENCODE_BASE_URL || 'https://opencode.ai/zen/go/v1';
@@ -87,25 +87,14 @@ export class ConfigService implements OnModuleInit {
         });
       }
     }
-    if (countT === 0) {
-      await this.prisma.toolRegistry.createMany({
-        data: [
-          {
-            id: 'tool_search',
-            name: 'web_search',
-            description: 'Search web for information',
-            parameters: JSON.stringify({ type: 'object', properties: { query: { type: 'string', description: 'search query' } }, required: ['query'] }),
-            enabled: true,
-          },
-          {
-            id: 'tool_calc',
-            name: 'calculator',
-            description: 'Evaluate math expression',
-            parameters: JSON.stringify({ type: 'object', properties: { expression: { type: 'string' } }, required: ['expression'] }),
-            enabled: true,
-          },
-        ],
-      });
+    // 内置工具注册：单一来源（src/tools），只补缺，不覆盖用户已有的启用状态/自定义
+    for (const t of BUILTIN_TOOLS) {
+      const existing = await this.prisma.toolRegistry.findFirst({ where: { OR: [{ id: `tool_${t.name}` }, { name: t.name }] } });
+      if (!existing) {
+        await this.prisma.toolRegistry.create({
+          data: { id: `tool_${t.name}`, name: t.name, description: t.description, parameters: JSON.stringify(t.parameters), enabled: true },
+        });
+      }
     }
     if (!hasConfig) {
       await this.prisma.appConfig.create({ data: { id: 'default', defaultModelId: 'muse-spark-1.2' } });

@@ -5,11 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "bun --watch src/main.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "bun ./node_modules/typescript/bin/tsc -p tsconfig.json",
     "start": "bun dist/main.js",
-    "prisma:generate": "prisma generate",
-    "prisma:migrate": "prisma migrate dev --name init",
-    "prisma:studio": "prisma studio"
+    "prisma:generate": "bun ./node_modules/prisma/build/index.js generate",
+    "prisma:migrate": "bun ./node_modules/prisma/build/index.js migrate dev --name init",
+    "prisma:studio": "bun ./node_modules/prisma/build/index.js studio"
   },
   "dependencies": {
     "@agent-harness/shared": "workspace:*",

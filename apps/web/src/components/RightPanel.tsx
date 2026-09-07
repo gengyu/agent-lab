@@ -577,12 +577,19 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
               setTraces(next.flatMap((t) => t.traces));
               return next;
             });
-            // 默认自动保存：轨迹运行期已落库，这里只同步快照元数据（不改标题）
+            // 默认自动保存：轨迹运行期已落库，这里同步快照 + 全量 history（会话/工程双写，刷新不回退）
+            const toSaveHistory = turnsRef.current;
             if (convIdRef.current) {
               fetch(`/api/conversations/${convIdRef.current}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ defaultUserPrompt, agentSnapshot: { ...config, defaultUserPrompt } }),
+                body: JSON.stringify({ defaultUserPrompt, agentSnapshot: { ...config, defaultUserPrompt }, turns: toSaveHistory, history: toSaveHistory }),
+              }).catch(() => {});
+            } else if ((replaySession as any)?.id) {
+              fetch(`/api/sessions/${(replaySession as any).id}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ agentSnapshot: { ...config, defaultUserPrompt }, history: toSaveHistory, traces: toSaveHistory.flatMap((t: any) => t.traces) }),
               }).catch(() => {});
             }
           } else if (event === 'error') {
@@ -654,14 +661,13 @@ export default function RightPanel({ config, setTraces, replaySession, onSaved, 
     const draftVal = draftMap[turn.id];
     const rawInput = (draftVal !== undefined ? draftVal : turn.userInput).trim();
     if (!rawInput) return alert('输入不能为空');
-    // 重跑即 fork：旧线快照进分支（后端标 superseded），供分支选择器只读对比
-    if (turn.traces.length) {
-      setOldLines((prev) => (prev.some((o) => o.id === turn.id) ? prev : [...prev, { ...turn }]));
-    }
+    // 重跑即作废后续，仅保留最新主线（不保留分支）
     const truncated = history.slice(0, idx + 1).map((t, i) => (i === idx ? { ...t, userInput: rawInput, traces: [] } : t));
     setHistory(truncated);
     turnsRef.current = truncated;
     setTraces(truncated.flatMap((t) => t.traces));
+    // 清掉被截断的旧分支，避免“乱七八糟”堆积
+    setOldLines((prev) => prev.filter((o) => (o.idx ?? -1) <= idx && o.id !== turn.id));
     setPendingCalls(null);
     await runTurn(turn.id, rawInput, idx, { singleStep: !autoLoop });
   };

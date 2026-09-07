@@ -128,11 +128,11 @@ function SequenceSvg({ userInput, ordered, selId, onSelect }: {
   }
   const H = TOP + msgs.length * ROW + 26;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, minWidth: 0 }}>
       <div style={{ padding: '8px 12px', borderBottom: '1px solid #e2e8f0', flexShrink: 0 }}>
         <span style={{ fontSize: 11, fontWeight: 700, color: '#64748b' }}>序列图 · {msgs.length} 条消息</span>
       </div>
-      <div style={{ overflow: 'auto', flex: 1, background: '#fff' }}>
+      <div style={{ overflow: 'auto', flex: 1, minWidth: 0, minHeight: 0, background: '#fff' }}>
         <svg xmlns="http://www.w3.org/2000/svg" width={W} height={H} style={{ display: 'block' }}>
           <defs>
             <marker id="seq-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
@@ -195,6 +195,11 @@ function TraceModal({ turn, turnNo, traces, selId, onSelect, onClose }: {
   }, [onClose]);
   const ordered = [...traces].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
   const sel = ordered.find((t) => t.id === selId) || ordered[0];
+  const [rightCollapsed, setRightCollapsed] = useState(false);
+  const handleSelect = (tid: string) => {
+    if (rightCollapsed) setRightCollapsed(false);
+    onSelect(tid);
+  };
   // 中间分隔条拖拽调宽
   const [leftW, setLeftW] = useState(480);
   const [dragging, setDragging] = useState(false);
@@ -221,20 +226,29 @@ function TraceModal({ turn, turnNo, traces, selId, onSelect, onClose }: {
       <div onClick={(e) => e.stopPropagation()} className="card" style={{ width: 920, maxWidth: '96vw', maxHeight: '88vh', display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid #e2e8f0' }}>
           <span style={{ fontSize: 13, fontWeight: 800 }}>时序图 · Q{turnNo}</span>
-          <button className="btn btn-sm btn-ghost" onClick={onClose}>✕</button>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <button className="btn btn-sm btn-ghost" title={rightCollapsed ? '展开右侧详情' : '收起右侧详情'} onClick={() => setRightCollapsed((v) => !v)}>{rightCollapsed ? '‹ 展开详情' : '收起 ›'}</button>
+            <button className="btn btn-sm btn-ghost" onClick={onClose}>✕</button>
+          </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(340px, 1.3fr) 1fr', minHeight: 0, flex: 1 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: rightCollapsed ? '1fr' : 'minmax(340px, 1.3fr) 1fr', minHeight: 0, minWidth: 0, flex: 1 }}>
           {/* 左：序列图 */}
-          <div style={{ borderRight: '1px solid #e2e8f0', minHeight: 0, display: 'flex', flexDirection: 'column', background: '#f8fafc' }}>
+          <div style={{ borderRight: rightCollapsed ? 'none' : '1px solid #e2e8f0', minHeight: 0, minWidth: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: '#f8fafc', position: 'relative' }}>
             <SequenceSvg
               userInput={turn.userInput}
               ordered={ordered}
               selId={sel?.id || ''}
-              onSelect={onSelect}
+              onSelect={handleSelect}
             />
+            {/* 边缘点击也可收起/展开右侧 */}
+            <button onClick={() => setRightCollapsed((v) => !v)} title={rightCollapsed ? '展开详情' : '收起详情'} style={{ position: 'absolute', top: '50%', right: 6, transform: 'translateY(-50%)', width: 20, height: 48, borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', color: '#64748b', cursor: 'pointer', display: 'grid', placeItems: 'center', fontSize: 11, boxShadow: '0 1px 6px rgba(0,0,0,0.08)', zIndex: 1 }}>{rightCollapsed ? '‹' : '›'}</button>
           </div>
-          {/* 右：节点详情 */}
-          <div style={{ overflow: 'auto', padding: 16 }}>
+          {/* 右：节点详情 — 点击标题栏也可收起 */}
+          <div style={{ overflow: 'auto', padding: 16, display: rightCollapsed ? 'none' : 'block' }}>
+            <div onClick={() => setRightCollapsed(true)} title="点击收起" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '-4px -4px 8px', padding: '2px 4px', cursor: 'pointer', borderRadius: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: '#94a3b8' }}>节点详情 · 点击收起</span>
+              <span style={{ fontSize: 11, color: '#94a3b8' }}>›</span>
+            </div>
             {!sel && <div style={{ fontSize: 12, color: '#94a3b8' }}>暂无节点</div>}
             {sel && (() => {
               const n = flowNodeOf(sel);

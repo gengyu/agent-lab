@@ -16,7 +16,9 @@ export class LlmService {
   private getClient(modelConfig: any): OpenAI {
     // openai 库会自动读取 https_proxy 等环境变量（需 NODE_USE_ENV_PROXY=1 或新版 Bun 已支持）
     // 为确保 muse 走代理，依赖进程已 export https_proxy=http://127.0.0.1:7897
-    return new OpenAI({ apiKey: modelConfig.apiKey, baseURL: modelConfig.baseUrl });
+    // go 网关要求 x-opencode-session 路由头（无则 400），此处自动补发
+    const sid = (modelConfig as any).sessionId || (globalThis as any).__opencode_sid || `harness-${Date.now()}`;
+    return new OpenAI({ apiKey: modelConfig.apiKey, baseURL: modelConfig.baseUrl, defaultHeaders: { 'x-opencode-session': String(sid) } } as any);
   }
 
   /** 部分推理模型拒收 temperature / token 上限：报错则剥掉重试一次，保证演示不断 */

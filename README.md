@@ -40,3 +40,6 @@ curl -X POST http://localhost:4783/api/agent/run -H "Content-Type: application/j
 apps/server/src/modules/{llm,agent,tool,session} + common/prisma.service.ts
 apps/web/src/components/{LeftPanel,RightPanel}.tsx
 ```
+
+## License
+MIT © 2026 gengyu
